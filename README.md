@@ -72,6 +72,10 @@ forbidden = ['acme/private-repo\b']    # never in a published review
 name = "codex"                         # codex, claude or vibe
 model = ""                             # "" for the provider's default
 
+[related]
+# Repositories whose issues a review of another should see (titles only).
+"jupyter-xeus/xeus-r" = ["tadascience/shi", "tadascience/hera"]
+
 [paths]
 workspace = "~/.local/share/rene"      # mirrors and runs
 codex_home = "~/.config/rene/codex"
@@ -209,6 +213,26 @@ description, which usually holds the plan. The instructions then
 include the persona's `stacks.md`: how to review a step against the
 plan, not for what later steps will do.
 
+### Issues
+
+A review is of a change in the context of its project, not only of its
+diff. Before the session (which has no network), `rene` gathers into
+`context/issues/`:
+
+- the issues the pull request closes, and the issues and pull requests
+  that its description, its discussion and the pull requests below it
+  in a stack refer to (`#12`, `owner/repo#12` or a link), in any
+  repository, open or closed, with their comments (at most 12);
+- the reviewer's own earlier reviews of the pull request, whichever
+  agent ran them, so that a follow-up says what changed since;
+- the most recently updated issues of the repositories `[related]`
+  relates to this one, titles only.
+
+Only public repositories are read: a reference to a private one is
+counted, never named. The output shows what was gathered (`Issues:`),
+and the review gains a *Requirements* section: for each issue behind
+the change, whether it is met, partly met, not met or unclear.
+
 ### Output
 
 In a terminal, `rene` uses colours and wraps text to its width (at
@@ -270,7 +294,8 @@ Runs live in the workspace (`workspace`, or `RENE_WORKSPACE`), in
 - `worktree/`: the code at the reviewed commit, a detached worktree of a
   bare mirror in `mirrors/`. Never your own checkout.
 - `context/`: the pull request, its discussion, diff and CI checks, the
-  repository's policies, its critical paths, its stack, and the
+  repository's policies, its critical paths, its stack, the issues
+  behind it (`context/issues/`), and the
   reviewer's files from the persona repository at a recorded commit
   (`context/persona/`).
 - `prompt.md`: the reviewer's instructions for the session.

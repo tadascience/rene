@@ -36,6 +36,7 @@ PR_FIELDS = [
     "statusCheckRollup",
     "comments",
     "reviews",
+    "closingIssuesReferences",
     "files",
     "additions",
     "deletions",
@@ -63,6 +64,7 @@ class PullRequest:
     checks: list[dict] = field(default_factory=list)  # raw statusCheckRollup
     comments: list[dict] = field(default_factory=list)
     reviews: list[dict] = field(default_factory=list)
+    closing: list[dict] = field(default_factory=list)  # raw closingIssuesReferences
     files: list[str] = field(default_factory=list)  # changed paths
     changed_lines: int = 0
 
@@ -110,6 +112,7 @@ def parse_pull_request(data: dict) -> PullRequest:
         checks=data.get("statusCheckRollup") or [],
         comments=data.get("comments") or [],
         reviews=data.get("reviews") or [],
+        closing=data.get("closingIssuesReferences") or [],
         files=[f.get("path", "") for f in data.get("files") or []],
         changed_lines=(data.get("additions") or 0) + (data.get("deletions") or 0),
     )

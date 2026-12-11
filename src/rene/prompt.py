@@ -89,6 +89,10 @@ def compose(
         "those of its owner, and the documents they link to, gathered "
         "before the session; `README.md` there lists them, and the links "
         "that could not be read.\n"
+        "- `context/issues/`: the issues and pull requests this one closes "
+        "or refers to, in any repository, with their comments; your "
+        "earlier reviews of it, if any; the issues of related repositories. "
+        "`README.md` there lists them.\n"
         + _knowledge_line(config, "what the team knows about the projects.")
         + ("- `context/focus.md`: the requested focus.\n" if focus else "")
         + "\n## Rules\n\n"
@@ -116,6 +120,11 @@ def compose(
         "`plausible`; for plausible, `evidence` says what it depends on. "
         "`suggestion` may be empty. For `cross_project`, name the "
         "repository and the issue to extend or open.\n"
+        "- `requirements`: for each issue in `context/issues/` that motivated "
+        "the change, whether the change meets what it asks: `met`, "
+        "`partly_met`, `not_met` or `unclear`, with a short `note` (what "
+        "is missing, or what the change contradicts). `issue` is "
+        "`owner/repo#number`. An empty list if no issue motivated it.\n"
         "- `knowledge_proposals`: facts missing from the team's knowledge, "
         "or an empty list.\n"
         "- `not_checked`: what you could not verify, and why.\n"

@@ -8,15 +8,17 @@ revision of this repository, CI status).
 
 1. **Summary.** Two or three sentences: what the change does, and the
    overall assessment.
-2. **Findings**, most severe first:
+2. **Requirements**: for each issue that motivated the change, whether
+   it is met, partly met, not met or unclear, and why.
+3. **Findings**, most severe first:
    - **Blocking**: a defect that should be fixed before merging.
    - **Non-blocking**: an improvement worth making, now or later.
    - **Architectural question**: a design choice to discuss.
    - **Cross-project recommendation**: a consequence for another
      repository, with the issue to extend or open.
-3. **Knowledge proposals** (optional): facts that should be added to
+4. **Knowledge proposals** (optional): facts that should be added to
    the shared knowledge.
-4. **Not checked**: what could not be verified, and why.
+5. **Not checked**: what could not be verified, and why.
 
 Each finding has a location, the problem with a concrete failure
 scenario, the evidence, a confidence (confirmed or plausible) and,

@@ -128,3 +128,18 @@ def test_render_ends_with_the_signature():
     parsed = review.parse(valid())
     markdown = review.render(parsed, dataclasses.replace(HEADER, agents=("Codex",)), CONFIG)
     assert markdown.rstrip().endswith("\n— René ⬢ Co-authored with Codex")
+
+
+def test_requirements():
+    parsed = review.parse(
+        valid(requirements=[{"issue": "acme/widget#12", "status": "partly_met", "note": "Windows is missing."}])
+    )
+    markdown = review.render(parsed, HEADER, CONFIG)
+    assert "### Requirements\n\n- [acme/widget#12](https://github.com/acme/widget/issues/12): **partly met**. Windows" in markdown
+    assert markdown.index("### Summary") < markdown.index("### Requirements") < markdown.index("— René")
+
+
+def test_invalid_requirements():
+    for bad in [{"issue": "#12", "status": "met", "note": ""}, {"issue": "a/b#1", "status": "done", "note": ""}]:
+        with pytest.raises(review.InvalidReview):
+            review.parse(valid(requirements=[bad]))

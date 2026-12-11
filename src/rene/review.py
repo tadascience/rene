@@ -18,6 +18,8 @@ KINDS = {
     "cross_project": "Cross-project recommendations",
 }
 CONFIDENCE = ("confirmed", "plausible")
+REQUIREMENT_STATUS = {"met": "met", "partly_met": "partly met", "not_met": "not met", "unclear": "unclear"}
+_ISSUE = re.compile(r"^([\w.-]+)/([\w.-]+)#(\d+)$")
 
 _FINDING_FIELDS = ["kind", "title", "location", "problem", "evidence", "confidence", "suggestion"]
 
@@ -26,7 +28,7 @@ _FINDING_FIELDS = ["kind", "title", "location", "problem", "evidence", "confiden
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["summary", "findings", "knowledge_proposals", "not_checked", "repository_policy"],
+    "required": ["summary", "findings", "requirements", "knowledge_proposals", "not_checked", "repository_policy"],
     "properties": {
         "summary": {"type": "string"},
         # Whether the repository declines AI reviews. Not published.
@@ -56,6 +58,20 @@ SCHEMA = {
                 },
             },
         },
+        # Whether the change meets what the issues behind it ask.
+        "requirements": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["issue", "status", "note"],
+                "properties": {
+                    "issue": {"type": "string"},
+                    "status": {"type": "string", "enum": list(REQUIREMENT_STATUS)},
+                    "note": {"type": "string"},
+                },
+            },
+        },
         "knowledge_proposals": {"type": "array", "items": {"type": "string"}},
         "not_checked": {"type": "array", "items": {"type": "string"}},
     },
@@ -78,9 +94,22 @@ class Finding:
 
 
 @dataclass
+class Requirement:
+    issue: str  # owner/repo#number
+    status: str  # a key of REQUIREMENT_STATUS
+    note: str
+
+    @property
+    def url(self) -> str:
+        owner, repo, number = _ISSUE.match(self.issue).groups()
+        return f"https://github.com/{owner}/{repo}/issues/{number}"
+
+
+@dataclass
 class Review:
     summary: str
     findings: list[Finding] = field(default_factory=list)
+    requirements: list[Requirement] = field(default_factory=list)
     knowledge_proposals: list[str] = field(default_factory=list)
     not_checked: list[str] = field(default_factory=list)
     forbids_ai_reviews: bool = True  # unknown counts as forbidden
@@ -115,6 +144,19 @@ def parse(data: object) -> Review:
             raise InvalidReview(f"finding {i}: unknown confidence {raw['confidence']!r}")
         findings.append(Finding(**{name: raw[name].strip() for name in _FINDING_FIELDS}))
 
+    requirements = []
+    raw_requirements = data.get("requirements", [])
+    if not isinstance(raw_requirements, list):
+        raise InvalidReview("requirements must be a list")
+    for i, raw in enumerate(raw_requirements, start=1):
+        if not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in ("issue", "status", "note")):
+            raise InvalidReview(f"requirement {i}: issue, status and note must be strings")
+        if not _ISSUE.match(raw["issue"].strip()):
+            raise InvalidReview(f"requirement {i}: issue must be owner/repo#number, not {raw['issue']!r}")
+        if raw["status"] not in REQUIREMENT_STATUS:
+            raise InvalidReview(f"requirement {i}: unknown status {raw['status']!r}")
+        requirements.append(Requirement(raw["issue"].strip(), raw["status"], raw["note"].strip()))
+
     policy = data.get("repository_policy")
     if not isinstance(policy, dict) or not isinstance(policy.get("forbids_ai_reviews"), bool):
         raise InvalidReview("repository_policy.forbids_ai_reviews must be true or false")
@@ -122,6 +164,7 @@ def parse(data: object) -> Review:
     return Review(
         summary=data["summary"].strip(),
         findings=findings,
+        requirements=requirements,
         knowledge_proposals=_strings(data.get("knowledge_proposals", []), "knowledge_proposals"),
         not_checked=_strings(data.get("not_checked", []), "not_checked"),
         forbids_ai_reviews=policy["forbids_ai_reviews"],
@@ -147,6 +190,7 @@ def relativize(review: Review, run_dir: str) -> Review:
         findings=[
             Finding(**{name: clean(getattr(f, name)) for name in _FINDING_FIELDS}) for f in review.findings
         ],
+        requirements=[Requirement(r.issue, r.status, clean(r.note)) for r in review.requirements],
         knowledge_proposals=[clean(p) for p in review.knowledge_proposals],
         not_checked=[clean(n) for n in review.not_checked],
         forbids_ai_reviews=review.forbids_ai_reviews,
@@ -238,6 +282,12 @@ def render(review: Review, header: Header, config: Config) -> str:
         + (f"| Stack | {header.stack} |\n" if header.stack else ""),
         f"### Summary\n\n{review.summary}\n",
     ]
+    if review.requirements:
+        items = "\n".join(
+            f"- [{r.issue}]({r.url}): **{REQUIREMENT_STATUS[r.status]}**." + (f" {r.note}" if r.note else "")
+            for r in review.requirements
+        )
+        parts.append(f"### Requirements\n\n{items}\n")
 
     for kind, heading in KINDS.items():
         found = [f for f in review.findings if f.kind == kind]

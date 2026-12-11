@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rene import ci, context, critical, git, github, policies, prompt, providers, publish, queue, runs, setup, stack
+from rene import ci, context, critical, git, github, issues, policies, prompt, providers, publish, queue, runs, setup, stack
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -228,6 +228,15 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
     )
     gathered = policies.gather(pr.slug, pr.base_ref, env.gh, env.http)
     policies.write(run_dir / "context" / "policies", gathered)
+    behind, files = issues.gather(
+        pr,
+        pr.closing,
+        [(entry.number, entry.body) for entry in found.below],
+        cfg.related_to(pr.slug),
+        cfg.account,
+        env.gh,
+    )
+    issues.write(run_dir / "context" / "issues", files)
 
     record = {
         "pull_request": pr.url,
@@ -242,6 +251,7 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
         "ci": status.overall,
         "ci_ignored": args.ignore_ci and not ci.allows_review(status),
         "stack": found.summary() or None,
+        "issues": [str(issue.ref) for issue in behind.issues],
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "stage": "context",
     }
@@ -249,6 +259,7 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
     env.out(s.label("Methodology", f"{cfg.persona}@{persona_sha[:7]} ({args.persona_ref})"))
     unread = f", {len(gathered.unread)} linked not read" if gathered.unread else ""
     env.out(s.label("Policies", f"{len(gathered.documents)} documents{unread}"))
+    env.out(s.label("Issues", behind.summary()))
     if found:
         env.out(s.label("Stack", found.summary().replace("`", "")))
     env.out(s.label("Prepared", str(run_dir), "dim"))
