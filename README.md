@@ -402,6 +402,19 @@ Runs live in the workspace (`workspace`, or `RENE_WORKSPACE`), in
 
 Only public material goes into a run.
 
+## For coding agents
+
+`skills/ask-rene/SKILL.md` teaches a coding agent (Claude Code, Codex
+or any other reading skills) to ask the reviewer for a review of a pull
+request it worked on, and to handle it: present it as written, publish
+only what the person approves, check the findings before acting. Link
+it into the agent's skill directory:
+
+```sh
+ln -s "$PWD/skills/ask-rene" ~/.claude/skills/ask-rene
+ln -s "$PWD/skills/ask-rene" ~/.codex/skills/ask-rene
+```
+
 ## Develop
 
 ```sh
