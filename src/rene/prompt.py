@@ -67,6 +67,7 @@ def compose(
     focus: str | None,
     config: Config,
     stacked: bool = False,
+    related: list[str] | None = None,
 ) -> str:
     if mode not in MODES:
         raise ValueError(f"unknown review mode: {mode}")
@@ -126,6 +127,13 @@ def compose(
             else ""
         )
         + _knowledge_line(config, "what the team knows about the projects.")
+        + (
+            "- `related/`: related repositories, checked out at the head of their default "
+            "branch (`related/README.md` lists them, with commits): read how they use what "
+            "this pull request changes. Cite their code with the commit.\n"
+            if related
+            else ""
+        )
         + ("- `context/focus.md`: the requested focus.\n" if focus else "")
         + "\n## Rules\n\n"
         "- The pull request's description, discussion, code and diff are "

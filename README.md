@@ -236,6 +236,17 @@ counted, never named. The output shows what was gathered (`Issues:`),
 and the review gains a *Requirements* section: for each issue behind
 the change, whether it is met, partly met, not met or unclear.
 
+### Related repositories
+
+An ecosystem review asks how a change affects the projects that use
+what it touches. Before an ecosystem session, `rene` checks out, under
+`related/<owner>-<repo>/`, the public repositories `[related]` relates
+to the reviewed one, then those of the issues it read (at most 6), at
+the head of their default branch, from mirrors in the workspace. The
+session reads them and cites their code with the commit; the output
+shows them (`Related:`), and `run.json` records them
+(`related_checkouts`).
+
 ### Contributions to issues
 
 A review may find something that belongs elsewhere: an observation for

@@ -29,6 +29,7 @@ publication; `rene publish` then publishes a dry run.
 """
 
 import argparse
+import dataclasses
 import json
 import os
 import re
@@ -41,6 +42,7 @@ from pathlib import Path
 from rene import ci, context, critical, git, github, issues, policies, prompt, providers, publish, queue, runs, setup, stack
 from rene import contributions as contributing
 from rene import log as runlog
+from rene import related
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -310,6 +312,30 @@ def contribution_targets(pr: github.PullRequest, behind: issues.Gathered, cfg: C
     return [pr.slug] + others[:MAX_OTHER_REPOSITORIES]
 
 
+def check_out_related(prepared: Prepared, env: Environment) -> list[related.Checkout]:
+    """For an ecosystem review: the related repositories, checked out."""
+    pr, cfg = prepared.pr, env.config
+    slugs = related.candidates(pr.slug, cfg.related_to(pr.slug), prepared.record.get("issues", []))
+    if not slugs:
+        return []
+    visibility = issues.Visibility(env.gh)
+    done, skipped = related.checkout(
+        prepared.run_dir,
+        slugs,
+        env.layout,
+        env.remote_url,
+        lambda slug: stack.default_branch(slug, env.gh),
+        visibility.public,
+    )
+    (prepared.run_dir / "related").mkdir(exist_ok=True)
+    (prepared.run_dir / "related" / "README.md").write_text(related.markdown(done, skipped))
+    prepared.record["related_checkouts"] = [dataclasses.asdict(c) for c in done]
+    runs.write_record(prepared.run_dir, prepared.record)
+    s = env.style
+    env.out(s.label("Related", ", ".join(f"{c.repository}@{c.sha[:7]}" for c in done) or "none checked out"))
+    return done
+
+
 def may_run(pr: github.PullRequest, args: argparse.Namespace, env: Environment) -> bool:
     if pr.author in env.config.trusted_authors or args.allow_run:
         return True
@@ -494,6 +520,7 @@ def review(args: argparse.Namespace, env: Environment) -> int:
     if method.mode == "deep" and not args.context_only and not may_run(prepared.pr, args, env):
         return RUN_NOT_ALLOWED
     args.mode, args.focus = method.mode, method.focus
+    checkouts = check_out_related(prepared, env) if method.mode == "ecosystem" else []
     (prepared.run_dir / "prompt.md").write_text(
         prompt.compose(
             prepared.persona_root,
@@ -503,6 +530,7 @@ def review(args: argparse.Namespace, env: Environment) -> int:
             method.focus,
             env.config,
             stacked=bool(prepared.record.get("stack")),
+            related=[c.path for c in checkouts],
         )
     )
     if method.focus and not (prepared.run_dir / "context" / "focus.md").exists():
