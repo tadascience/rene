@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rene import ci, context, critical, git, github, issues, policies, prompt, providers, publish, queue, runs, setup, stack
+from rene import contributions as contributing
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -84,7 +85,7 @@ class Environment:
         if self.layout is None:
             self.layout = runs.Layout.for_workspace(self.config.workspace)
         if self.reviewer_gh is None:
-            self.reviewer_gh = lambda: publish.gh_as_reviewer(publish.read_token(self.config))
+            self.reviewer_gh = lambda: publish.gh_as_reviewer(publish.read_token(self.config), self.config)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -103,6 +104,9 @@ def parser() -> argparse.ArgumentParser:
         "--policy-confirmed",
         action="store_true",
         help="you read the repository's policies: they do not decline AI reviews",
+    )
+    pub.add_argument(
+        "--review-only", action="store_true", help="publish the review, not its contributions to issues"
     )
 
     commands.add_parser("auth", help="check the reviewer's GitHub token")
@@ -237,6 +241,14 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
         env.gh,
     )
     issues.write(run_dir / "context" / "issues", files)
+    # Where the review may contribute, and those repositories' policies.
+    visibility = issues.Visibility(env.gh)
+    targets = [slug for slug in contribution_targets(pr, behind, cfg) if visibility.public(slug)]
+    for slug in targets[1:]:
+        policies.write(
+            run_dir / "context" / "policies" / "other" / slug.replace("/", "-"),
+            policies.gather(slug, None, env.gh, env.http),
+        )
 
     record = {
         "pull_request": pr.url,
@@ -252,6 +264,7 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
         "ci_ignored": args.ignore_ci and not ci.allows_review(status),
         "stack": found.summary() or None,
         "issues": [str(issue.ref) for issue in behind.issues],
+        "contribution_repositories": targets,
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "stage": "context",
     }
@@ -264,6 +277,20 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
         env.out(s.label("Stack", found.summary().replace("`", "")))
     env.out(s.label("Prepared", str(run_dir), "dim"))
     return Prepared(pr, status, run_dir, persona_sha, persona_root, matches, record)
+
+
+MAX_OTHER_REPOSITORIES = 6
+
+
+def contribution_targets(pr: github.PullRequest, behind: issues.Gathered, cfg: Config) -> list[str]:
+    """The repositories a review may contribute to: the reviewed one, then
+    those of the issues it read and the related ones (at most
+    MAX_OTHER_REPOSITORIES). None if reviews do not contribute."""
+    if not cfg.contributes:
+        return []
+    others = [issue.ref.slug for issue in behind.issues] + list(cfg.related_to(pr.slug))
+    others = [slug for slug in dict.fromkeys(others) if slug.lower() != pr.slug.lower()]
+    return [pr.slug] + others[:MAX_OTHER_REPOSITORIES]
 
 
 def may_run(pr: github.PullRequest, args: argparse.Namespace, env: Environment) -> bool:
@@ -373,6 +400,23 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
     forbidden = env.config.forbidden + tuple(record["private_patterns"])
     private = reviews.privacy_problems(markdown, forbidden, str(env.layout.root))
 
+    # Contributions to issues: checked, previewed, published by `rene publish`.
+    record["contributors"] = [result.contributor()]
+    proposed = contributing.check(
+        review.contributions,
+        comments=env.config.issue_comments,
+        issues=env.config.create_issues,
+        read=set(record.get("issues", [])),
+        repositories=set(record.get("contribution_repositories", [])),
+    )
+    for c in proposed:
+        body = contributing.render_for(c, env.config, record, None)
+        leaks = reviews.privacy_problems(body, forbidden, str(env.layout.root))
+        if leaks and not c.problem:
+            c.problem = f"it contains {', '.join(leaks)}"
+    (run_dir / "contributions.json").write_text(json.dumps([c.to_json() for c in proposed], indent=2) + "\n")
+    (run_dir / "contributions.md").write_text(contributing.preview(proposed, env.config, record))
+
     # 8. Has the pull request moved on during the review?
     now = github.view_pull_request(prepared.pr.url, None, env.gh)
     moved = now.head_sha != prepared.pr.head_sha
@@ -381,8 +425,8 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
         stage="reviewed",
         provider=result.provider,
         model=result.model,
-        contributors=[result.contributor()],
         findings=len(review.findings),
+        contributions=len([c for c in proposed if not c.problem]),
         privacy_problems=private,
         head_moved_to=now.head_sha if moved else None,
         forbids_ai_reviews=review.forbids_ai_reviews,
@@ -400,7 +444,15 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
         env.err(s.warning(f"the pull request has moved to {now.head_sha[:7]} since the review started."))
     if review.forbids_ai_reviews and args.dry_run:  # when publishing, the refusal says it
         env.err(s.warning(f"{prepared.pr.slug} declines AI reviews, or {env.config.name} is unsure: {review.policy_evidence}"))
+    for c in proposed:
+        if c.problem:
+            env.err(s.warning(f"not published: {c.describe()}: {c.problem}"))
+        else:
+            env.out(s("Contribution: ", "bold") + c.describe())
+            env.out(s.wrap(s(c.reason, "dim"), indent="  ", first="  "))
     env.out(s.label("Saved", str(run_dir / "review.md"), "dim"))
+    if proposed:
+        env.out(s.label("Contributions", str(run_dir / "contributions.md"), "dim"))
     return OK
 
 
@@ -450,10 +502,25 @@ def review(args: argparse.Namespace, env: Environment) -> int:
     return publish_run(prepared.run_dir, env)
 
 
-def publish_run(run_dir: Path, env: Environment, policy_confirmed: bool = False) -> int:
+def publish_run(
+    run_dir: Path, env: Environment, policy_confirmed: bool = False, review_only: bool = False
+) -> int:
+    s = env.style
+    record = json.loads((run_dir / "run.json").read_text())
+    resuming = bool(record.get("published_url")) and bool(publish.pending_contributions(run_dir))
     try:
-        url = publish.publish(
-            run_dir, env.gh, env.reviewer_gh, env.config, policy_confirmed, workspace=str(env.layout.root)
+        if resuming and not review_only:
+            url = record["published_url"]  # published before: only its contributions are left
+            env.out(s.label("Review", f"already published: {url}", "dim"))
+        else:
+            url = publish.publish(
+                run_dir, env.gh, env.reviewer_gh, env.config, policy_confirmed, workspace=str(env.layout.root)
+            )
+            env.out(s.success("Published", url))
+        if review_only:
+            return OK
+        results = publish.publish_contributions(
+            run_dir, env.gh, env.reviewer_gh, env.config, workspace=str(env.layout.root)
         )
     except publish.PolicyUnclear as error:
         s = env.style
@@ -470,7 +537,15 @@ def publish_run(run_dir: Path, env: Environment, policy_confirmed: bool = False)
         env.err(s.failure("Not published", str(error)))
         env.err(f"The review is saved; once resolved: {s.command(f'rene publish {run_dir.name}')}")
         return NOT_PUBLISHED
-    env.out(env.style.success("Published", url))
+    failed = [(c, why) for c, why in results if why]
+    for c, why in results:
+        if why:
+            env.err(s.failure("Not posted", f"{c.describe()}: {why}"))
+        else:
+            env.out(s.success("Posted", f"{c.describe()}: {c.url}"))
+    if failed:
+        env.err(f"To try them again: {s.command(f'rene publish {run_dir.name}')}")
+        return NOT_PUBLISHED
     return OK
 
 
@@ -554,7 +629,7 @@ def main(argv: list[str], env: Environment | None = None) -> int:
             return show_queue(args, env)
         if args.command == "publish":
             run_dir = publish.resolve_run(args.run, env.layout.root / "runs")
-            return publish_run(run_dir, env, args.policy_confirmed)
+            return publish_run(run_dir, env, args.policy_confirmed, args.review_only)
         if args.command == "auth":
             return show_auth(env)
     except (CommandError, ValueError, providers.ProviderError, publish.Refused) as error:

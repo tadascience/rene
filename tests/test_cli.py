@@ -295,3 +295,32 @@ def test_declared_critical_paths_reach_the_context(remotes, tmp_path):
     record = json.loads((run / "run.json").read_text())
     assert record["mode"] == "deep" and record["mode_source"] == "suggested"
     assert "context/critical.md" in (run / "prompt.md").read_text()
+
+
+def test_dry_run_checks_and_previews_contributions(remotes, tmp_path):
+    import dataclasses
+
+    messages: list[str] = []
+    env = environment(remotes, tmp_path, FakeGh(pr_json(remotes["head"])), messages)
+    env.config = dataclasses.replace(env.config, issue_comments=True)
+    contribution = {
+        "kind": "comment", "target": "acme/widget#3", "title": "", "body": "Relevant here.",
+        "status": "exploratory", "reason": "It designs this.", "forbids_ai_contributions": False,
+        "policy_evidence": "",
+    }  # fmt: skip
+    new_issue = dict(contribution, kind="issue", target="acme/widget", title="Follow-up")
+    env.provider = FakeProvider(dict(VALID, contributions=[contribution, new_issue]))
+    assert cli.main(["review", "7", "--casual", "--dry-run"], env) == cli.OK, messages
+    [run] = run_dirs(tmp_path)
+    [comment, issue] = json.loads((run / "contributions.json").read_text())
+    assert comment["problem"] == "the session did not read this issue"
+    assert "create_issues" in issue["problem"]
+    preview = (run / "contributions.md").read_text()
+    assert "Relevant here." in preview and "— René ⬢ Co-authored with Fakey" in preview
+    assert any("not published: comment on acme/widget#3" in m for m in messages)
+    assert "`contributions`: what this review contributes elsewhere: comments on issues" in fake_prompt(env)
+    assert json.loads((run / "run.json").read_text())["contributions"] == 0
+
+
+def fake_prompt(env):
+    return env.provider.sessions[0].prompt

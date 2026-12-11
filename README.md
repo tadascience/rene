@@ -61,6 +61,8 @@ knowledge_dir = "knowledge"     # shared knowledge in it ("" for none)
 
 [publication]
 keychain_service = "tada.rene.github-token"
+issue_comments = false                 # may a review comment on issues it read?
+create_issues = false                  # may a review open issues?
 
 [deep]
 trusted_authors = ["romainfrancois"]   # whose code deep reviews run without asking
@@ -232,6 +234,32 @@ Only public repositories are read: a reference to a private one is
 counted, never named. The output shows what was gathered (`Issues:`),
 and the review gains a *Requirements* section: for each issue behind
 the change, whether it is met, partly met, not met or unclear.
+
+### Contributions to issues
+
+A review may find something that belongs elsewhere: an observation for
+a design issue in another repository, or a problem that deserves its
+own issue. With `issue_comments` or `create_issues` turned on, the
+session may propose such contributions, and the persona's
+`contributions.md`, if any, says how. Both are off by default.
+
+`rene` keeps a contribution only if a comment targets an issue the
+session read in full, a new issue goes to the reviewed repository, a
+related one or the repository of an issue that was read, and the
+target repository does not decline AI contributions (its policies are
+gathered before the session, in `context/policies/other/`). A dry run
+shows them and writes `contributions.md`: each as it would be posted,
+or why it will not be.
+
+`rene publish` posts the review, then each contribution, after checking
+again (public, not archived, nothing private, not already posted). The
+tool adds the reference to the review, whether the finding is
+established or exploratory, and the signature. Those that fail stay
+pending: `rene publish` again tries them alone. `--review-only`
+publishes only the review. The reviewer's token is allowed to comment
+on issues and open them only when the configuration allows it, and
+never to edit, close or label them. `run.json` lists every published
+contribution, with its link (`published`).
 
 ### Output
 

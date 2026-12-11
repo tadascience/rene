@@ -23,6 +23,11 @@ declines AI reviews. Publication is refused unless:
 - the review has no privacy problems;
 - the pull request's head is still the reviewed commit;
 - the token belongs to the reviewer's account.
+
+Then, if the configuration allows them, the review's contributions are
+posted: comments on issues and new issues (see `rene.contributions`),
+each checked again, and never twice. Those that fail stay pending, and
+`rene publish` tries them again.
 """
 
 import json
@@ -33,6 +38,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from rene import contributions as contributing
 from rene import github, review, shell
 from rene.config import Config
 
@@ -72,23 +78,32 @@ def read_token(config: Config) -> str:
 
 
 # The only GitHub calls made with the reviewer's token: who it is, which
-# repositories it could push to (to report them), and posting a review.
-# The reviewer never pushes code.
+# repositories it could push to (to report them), posting a review, and,
+# when the configuration allows them, commenting on an issue and opening
+# one. Never editing, closing or labelling; never pushing code.
 _ALLOWED_CALLS = [
     re.compile(r"^api user$"),
     re.compile(r"^api --include user$"),
     re.compile(r"^api --paginate --slurp user/repos\?per_page=100$"),
     re.compile(r"^api --method POST repos/[\w.-]+/[\w.-]+/pulls/\d+/reviews --input \S+$"),
 ]
+_ISSUE_COMMENT = re.compile(r"^api --method POST repos/[\w.-]+/[\w.-]+/issues/\d+/comments --input \S+$")
+_NEW_ISSUE = re.compile(r"^api --method POST repos/[\w.-]+/[\w.-]+/issues --input \S+$")
 
 
-def gh_as_reviewer(token: str) -> github.GhRunner:
+def gh_as_reviewer(token: str, config: Config | None = None) -> github.GhRunner:
     """A gh runner authenticated as the reviewer, limited to reading who it
-    is and posting reviews."""
+    is, posting reviews and, if `config` allows them, issue comments and
+    new issues."""
+    allowed = list(_ALLOWED_CALLS)
+    if config is not None and config.issue_comments:
+        allowed.append(_ISSUE_COMMENT)
+    if config is not None and config.create_issues:
+        allowed.append(_NEW_ISSUE)
 
     def run(args: list[str], cwd: Path | None = None) -> str:
         command = " ".join(args)
-        if not any(pattern.match(command) for pattern in _ALLOWED_CALLS):
+        if not any(pattern.match(command) for pattern in allowed):
             raise Refused(f"the reviewer's token is only used to post reviews, not for `gh {command}`")
         env = shell.english_env()
         env["GH_TOKEN"] = token
@@ -170,10 +185,91 @@ def publish(
     )
     url = response.get("html_url", "")
     record.update(stage="published", published_url=url, published_review_id=response.get("id"))
+    record["published"] = [{"kind": "review", "target": record["pull_request"], "url": url}]
     if policy_confirmed and record.get("forbids_ai_reviews") is not False:
         record["policy_confirmed_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     (run_dir / "run.json").write_text(json.dumps(record, indent=2) + "\n")
     return url
+
+
+def pending_contributions(run_dir: Path) -> list[contributing.Contribution]:
+    """The contributions of a run that are still to publish."""
+    path = run_dir / "contributions.json"
+    if not path.exists():
+        return []
+    return [c for c in contributing.load(json.loads(path.read_text())) if not c.problem and not c.url]
+
+
+def already_posted(c: contributing.Contribution, mark: str, account: str, gh: github.GhRunner) -> str | None:
+    """The URL of this contribution if the reviewer already posted it."""
+    if c.kind == "comment":
+        path = f"repos/{c.repository}/issues/{c.number}/comments?per_page=100"
+    else:
+        path = f"repos/{c.repository}/issues?creator={account}&state=all&per_page=100"
+    pages = json.loads(gh(["api", path, "--paginate", "--slurp"], None))
+    for item in (i for page in pages for i in page):
+        if (item.get("user") or {}).get("login") == account and mark in (item.get("body") or ""):
+            if c.kind == "comment" or item.get("title") == c.title:
+                return item.get("html_url")
+    return None
+
+
+def publish_contributions(
+    run_dir: Path,
+    gh: github.GhRunner,
+    reviewer_gh: Callable[[], github.GhRunner],
+    config: Config,
+    workspace: str | None = None,
+) -> list[tuple[contributing.Contribution, str | None]]:
+    """Post a published review's contributions: comments on issues, new
+    issues. Returns each with the reason it was not posted, or None. Those
+    not posted stay pending: `rene publish` tries them again."""
+    record = json.loads((run_dir / "run.json").read_text())
+    review_url = record.get("published_url")
+    pending = pending_contributions(run_dir)
+    if not review_url or not pending:
+        return []
+    as_reviewer = reviewer_gh()
+    if login(as_reviewer) != config.account:
+        raise Refused(f"the token does not belong to {config.account}")
+    mark = contributing.marker(record["pull_request"], record["head_sha"])
+    forbidden = config.forbidden + tuple(record.get("private_patterns", []))
+    results = []
+    for i, c in enumerate(pending, start=1):
+        try:
+            check_repository(c.repository, gh)
+            body = contributing.render_for(c, config, record, review_url)
+            problems = review.privacy_problems(body, forbidden, workspace)
+            if problems:
+                raise Refused(f"it contains {', '.join(problems)}")
+            c.url = already_posted(c, mark, config.account, gh)
+            if c.url is None:
+                request = run_dir / f"contribution-{i}.json"
+                if c.kind == "comment":
+                    request.write_text(json.dumps({"body": body}, indent=2) + "\n")
+                    endpoint = f"repos/{c.repository}/issues/{c.number}/comments"
+                else:
+                    request.write_text(json.dumps({"title": c.title, "body": body}, indent=2) + "\n")
+                    endpoint = f"repos/{c.repository}/issues"
+                response = as_reviewer(["api", "--method", "POST", endpoint, "--input", str(request)], None)
+                c.url = json.loads(response).get("html_url")
+            results.append((c, None))
+        except (Refused, shell.CommandError, json.JSONDecodeError) as error:
+            results.append((c, str(error)))
+
+    # Save what was posted, so that nothing is posted twice.
+    every = contributing.load(json.loads((run_dir / "contributions.json").read_text()))
+    posted = {(c.kind, c.target, c.title): c.url for c, _ in results if c.url}
+    for c in every:
+        c.url = c.url or posted.get((c.kind, c.target, c.title))
+    (run_dir / "contributions.json").write_text(json.dumps([c.to_json() for c in every], indent=2) + "\n")
+    record.setdefault("published", [])
+    known = {p["url"] for p in record["published"]}
+    record["published"] += [
+        {"kind": c.kind, "target": c.target, "url": c.url} for c, _ in results if c.url and c.url not in known
+    ]
+    (run_dir / "run.json").write_text(json.dumps(record, indent=2) + "\n")
+    return results
 
 
 def scopes(gh: github.GhRunner) -> list[str]:

@@ -68,3 +68,12 @@ def test_related():
     assert cfg.related_to("acme/widget") == ("acme/shi",) and cfg.related_to("acme/other") == ()
     with pytest.raises(config.ConfigError, match="related"):
         config.parse(TEST_CONFIG + '[related]\n"acme/widget" = "acme/shi"\n')
+
+
+def test_publication_settings():
+    cfg = config.parse(TEST_CONFIG)
+    assert not cfg.issue_comments and not cfg.create_issues and not cfg.contributes
+    cfg = config.parse(TEST_CONFIG + "[publication]\nissue_comments = true\n")
+    assert cfg.issue_comments and cfg.contributes
+    with pytest.raises(config.ConfigError, match="create_issues"):
+        config.parse(TEST_CONFIG + '[publication]\ncreate_issues = "yes"\n')

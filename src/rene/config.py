@@ -15,6 +15,8 @@ or else `~/.config/rene/rene.toml`.
 
     [publication]
     keychain_service = "tada.rene.github-token"  # where the reviewer's token is kept
+    issue_comments = false          # may a review comment on issues it read?
+    create_issues = false           # may a review open issues?
 
     [deep]
     # Authors whose code deep reviews may build and run without asking.
@@ -75,6 +77,13 @@ class Config:
     provider: str = "codex"
     model: str | None = None
     related: dict[str, tuple[str, ...]] = field(default_factory=dict)  # repository -> related repositories
+    issue_comments: bool = False
+    create_issues: bool = False
+
+    @property
+    def contributes(self) -> bool:
+        """Whether reviews may contribute to issues."""
+        return self.issue_comments or self.create_issues
 
     def related_to(self, repository: str) -> tuple[str, ...]:
         for key, value in self.related.items():
@@ -135,6 +144,10 @@ def parse(text: str) -> Config:
         slugs = [key] + (value if isinstance(value, list) else [None])
         if not all(isinstance(s, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", s) for s in slugs):
             raise ConfigError(f"rene.toml: [related] {key!r} must be a list of owner/repo")
+    publication = data.get("publication", {})
+    for key in ("issue_comments", "create_issues"):
+        if not isinstance(publication.get(key, False), bool):
+            raise ConfigError(f"rene.toml: [publication] {key} must be true or false")
     paths = data.get("paths", {})
     defaults = Config("", "", "", "a/b")
     return Config(
@@ -154,6 +167,8 @@ def parse(text: str) -> Config:
         provider=provider.get("name", "codex"),
         model=provider.get("model") or None,
         related={key: tuple(value) for key, value in related.items()},
+        issue_comments=publication.get("issue_comments", False),
+        create_issues=publication.get("create_issues", False),
     )
 
 

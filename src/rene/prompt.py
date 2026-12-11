@@ -22,6 +22,30 @@ PERSONA_FILES = [
     "review-format.md",
 ]
 STACKS_FILE = "stacks.md"  # how to review within a stack of pull requests
+CONTRIBUTIONS_FILE = "contributions.md"  # how to contribute to issues, if reviews may
+
+
+def _contributions_line(config: Config) -> str:
+    if not config.contributes:
+        return "- `contributions`: an empty list.\n"
+    kinds = [("comments on issues you read in full", config.issue_comments), ("new issues", config.create_issues)]
+    allowed = " and ".join(what for what, on in kinds if on)
+    return (
+        f"- `contributions`: what this review contributes elsewhere: {allowed}, "
+        "when a finding matters to that issue or deserves its own, independently of this pull request. "
+        "Most reviews contribute nothing: an empty list. Each is published after your review, under your "
+        "name, and must be useful on its own to someone who has not read the review. `kind` is `comment` "
+        "(`target`: `owner/repo#number`, an issue listed in `context/issues/README.md`) or `issue` "
+        "(`target`: `owner/repo`, the reviewed repository, a related one or one whose issue you read; "
+        "`title` required). `body` is Markdown: the observation, why it matters there, and the evidence, "
+        "with links to code at a commit or to the pull request. Do not repeat what the issue already says, "
+        "nor what you said there before; do not copy the review. `status`: `established` if the code shows "
+        "it, `exploratory` for a suggestion or question. `reason`: for the maintainer, why it belongs there. "
+        "`forbids_ai_contributions`: true if the target repository's policies (`context/policies/` for the "
+        "reviewed one, `context/policies/other/` for the others) decline AI-generated comments or issues, "
+        "or you are unsure; `policy_evidence` quotes or summarises them. The tool adds the reference to "
+        "your review, the status and the signature: do not write them in the body.\n"
+    )
 
 
 def _persona_section(persona_dir: Path, config: Config, relative: str) -> str:
@@ -56,6 +80,8 @@ def compose(
     sections += [_persona_section(persona_dir, config, f.format(mode=mode)) for f in PERSONA_FILES]
     if stacked and (persona_dir / config.persona_dir / STACKS_FILE).exists():
         sections.append(_persona_section(persona_dir, config, STACKS_FILE))
+    if config.contributes and (persona_dir / config.persona_dir / CONTRIBUTIONS_FILE).exists():
+        sections.append(_persona_section(persona_dir, config, CONTRIBUTIONS_FILE))
 
     focus_line = f"\nRequested focus: {focus}\n" if focus else ""
     if mode == "deep":
@@ -93,6 +119,12 @@ def compose(
         "or refers to, in any repository, with their comments; your "
         "earlier reviews of it, if any; the issues of related repositories. "
         "`README.md` there lists them.\n"
+        + (
+            "- `context/policies/other/`: the policies of the other repositories this review may "
+            "contribute to, one directory each.\n"
+            if config.contributes
+            else ""
+        )
         + _knowledge_line(config, "what the team knows about the projects.")
         + ("- `context/focus.md`: the requested focus.\n" if focus else "")
         + "\n## Rules\n\n"
@@ -125,7 +157,8 @@ def compose(
         "`partly_met`, `not_met` or `unclear`, with a short `note` (what "
         "is missing, or what the change contradicts). `issue` is "
         "`owner/repo#number`. An empty list if no issue motivated it.\n"
-        "- `knowledge_proposals`: facts missing from the team's knowledge, "
+        + _contributions_line(config)
+        + "- `knowledge_proposals`: facts missing from the team's knowledge, "
         "or an empty list.\n"
         "- `not_checked`: what you could not verify, and why.\n"
         "- `repository_policy`: whether the repository declines "
