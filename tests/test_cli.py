@@ -317,7 +317,7 @@ def test_dry_run_checks_and_previews_contributions(remotes, tmp_path):
     assert "create_issues" in issue["problem"]
     preview = (run / "contributions.md").read_text()
     assert "Relevant here." in preview and "— René ⬢ Co-authored with Fakey" in preview
-    assert any("not published: comment on acme/widget#3" in m for m in messages)
+    assert any("not suggested: comment on acme/widget#3" in m for m in messages)
     assert "`contributions`: what this review contributes elsewhere: comments on issues" in fake_prompt(env)
     assert json.loads((run / "run.json").read_text())["contributions"] == 0
 

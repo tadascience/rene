@@ -1,5 +1,6 @@
 import dataclasses
 import json
+from pathlib import Path
 
 import pytest
 
@@ -163,27 +164,36 @@ def run_with(tmp_path, items, published=True):
 def test_publish_contributions(tmp_path):
     run = run_with(tmp_path, [raw(), raw(kind="issue", target="acme/shi", title="Scopes"), raw(target="acme/shi#99")])
     rene = Rene()
-    results = publish.publish_contributions(run, Reader(), rene.factory, CONFIG)
-    assert [why for _, why in results] == [None, None]  # the unread target was never pending
+    assert list(publish.offered(run)) == [1, 2]  # the unread target is not offered
+    results = publish.publish_contributions(run, Reader(), rene.factory, CONFIG, {1, 2, 3})
+    assert [why for _, why in results] == [None, None]
     (comment_at, comment), (issue_at, issue) = rene.posted
     assert comment_at == "repos/acme/shi/issues/12/comments" and "— René ⬢ Co-authored with Claude" in comment["body"]
     assert "[René's review](https://github.com/acme/widget/pull/7#r)" in comment["body"]
     assert issue_at == "repos/acme/shi/issues" and issue["title"] == "Scopes"
     record = json.loads((run / "run.json").read_text())
     assert [p["kind"] for p in record["published"]] == ["review", "comment", "issue"]
-    assert publish.pending_contributions(run) == []
+    assert publish.offered(run) == {}
     # Nothing is left: a second run posts nothing.
-    assert publish.publish_contributions(run, Reader(), rene.factory, CONFIG) == []
+    assert publish.publish_contributions(run, Reader(), rene.factory, CONFIG, {1, 2}) == []
+
+
+def test_only_chosen_contributions_are_posted(tmp_path):
+    run = run_with(tmp_path, [raw(), raw(kind="issue", target="acme/shi", title="Scopes")])
+    rene = Rene()
+    assert publish.publish_contributions(run, Reader(), rene.factory, CONFIG, set()) == []
+    [(c, why)] = publish.publish_contributions(run, Reader(), rene.factory, CONFIG, {2})
+    assert why is None and c.kind == "issue" and len(rene.posted) == 1
+    assert list(publish.offered(run)) == [1]
 
 
 def test_failed_contributions_stay_pending(tmp_path):
     run = run_with(tmp_path, [raw(), raw(kind="issue", target="acme/shi", title="Scopes")])
     rene = Rene(fail=("/comments",))
-    results = publish.publish_contributions(run, Reader(), rene.factory, CONFIG)
+    results = publish.publish_contributions(run, Reader(), rene.factory, CONFIG, {1, 2})
     assert "Server error" in results[0][1] and results[1][1] is None
-    [pending] = publish.pending_contributions(run)
-    assert pending.kind == "comment"
-    results = publish.publish_contributions(run, Reader(), Rene().factory, CONFIG)
+    assert [c.kind for c in publish.offered(run).values()] == ["comment"]
+    results = publish.publish_contributions(run, Reader(), Rene().factory, CONFIG, {1})
     assert [why for _, why in results] == [None]
 
 
@@ -192,16 +202,49 @@ def test_already_posted_is_not_posted_again(tmp_path):
     mark = contributing.marker(PR, SHA)
     existing = [{"user": {"login": "rene-tada"}, "body": f"earlier\n{mark}", "html_url": "https://x/1"}]
     rene = Rene()
-    [(c, why)] = publish.publish_contributions(run, Reader(existing), rene.factory, CONFIG)
+    [(c, why)] = publish.publish_contributions(run, Reader(existing), rene.factory, CONFIG, {1})
     assert why is None and c.url == "https://x/1" and rene.posted == []
 
 
 def test_archived_target_is_not_posted(tmp_path):
     run = run_with(tmp_path, [raw()])
-    [(c, why)] = publish.publish_contributions(run, Reader(archived=("acme/shi",)), Rene().factory, CONFIG)
+    [(c, why)] = publish.publish_contributions(run, Reader(archived=("acme/shi",)), Rene().factory, CONFIG, {1})
     assert "archived" in why
 
 
 def test_nothing_before_the_review_is_published(tmp_path):
     run = run_with(tmp_path, [raw()], published=False)
-    assert publish.publish_contributions(run, Reader(), Rene().factory, CONFIG) == []
+    assert publish.publish_contributions(run, Reader(), Rene().factory, CONFIG, {1}) == []
+
+
+class Env:
+    """Just what `cli.choose` needs."""
+
+    def __init__(self, answers=None):
+        from rene.terminal import Style
+
+        self.config, self.style, self.messages = CONFIG, Style(), []
+        self.out = self.err = self.messages.append
+        self.ask = (lambda question: answers.pop(0)) if answers is not None else None
+
+
+def offers():
+    return dict(enumerate(contributing.parse([raw(), raw(kind="issue", target="acme/shi", title="Scopes")]), start=1))
+
+
+def test_choose():
+    from rene import cli
+
+    assert cli.choose(offers(), "2", None, RECORD, Env()) == {2}
+    assert cli.choose(offers(), "all", None, RECORD, Env()) == {1, 2}
+    env = Env()
+    assert cli.choose(offers(), "1,7", None, RECORD, env) is None
+    assert "no suggestion 7 to post (available: 1, 2)" in "\n".join(env.messages)
+    # In a terminal, one question each, no by default.
+    env = Env(answers=["", "y"])
+    assert cli.choose(offers(), None, None, RECORD, env) == {2}
+    assert any("— René ⬢ Co-authored with Claude" in m for m in env.messages)
+    # Nobody to ask: nothing is posted.
+    env = Env()
+    assert cli.choose(offers(), None, Path("/run"), RECORD, env) == set()
+    assert any("1. comment on acme/shi#12" in m for m in env.messages)

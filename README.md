@@ -153,6 +153,7 @@ ask before `rene publish`.
 
 ```sh
 rene publish <run>    # a run directory, or its name under the runs directory
+rene publish <run> --contribute 1,3   # also post these suggested contributions to issues
 rene auth             # check the reviewer's token: login, scopes, push access
 ```
 
@@ -251,15 +252,17 @@ gathered before the session, in `context/policies/other/`). A dry run
 shows them and writes `contributions.md`: each as it would be posted,
 or why it will not be.
 
-`rene publish` posts the review, then each contribution, after checking
-again (public, not archived, nothing private, not already posted). The
-tool adds the reference to the review, whether the finding is
-established or exploratory, and the signature. Those that fail stay
-pending: `rene publish` again tries them alone. `--review-only`
-publishes only the review. The reviewer's token is allowed to comment
-on issues and open them only when the configuration allows it, and
-never to edit, close or label them. `run.json` lists every published
-contribution, with its link (`published`).
+They are suggestions: `rene publish` posts the review, then lists
+them by number. In a terminal it shows each, as it would be posted, and
+asks whether to post it (no by default); otherwise none is posted.
+`--contribute 1,3` (or `all`) posts those, without asking, also for a
+review published before. Each is checked again (public, not archived,
+nothing private, not already posted), and the tool adds the reference
+to the review, whether the finding is established or exploratory, and
+the signature. The reviewer's token is allowed to comment on issues and
+open them only when the configuration allows it, and never to edit,
+close or label them. `run.json` lists every published contribution,
+with its link (`published`).
 
 ### Output
 

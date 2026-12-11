@@ -2,8 +2,9 @@
 
 A review may find something that belongs elsewhere: an observation for
 an existing issue, possibly in another repository, or a problem that
-deserves its own issue. {name} then contributes there, within the
-review someone started; never on their own initiative.
+deserves its own issue. {name} then suggests a contribution there,
+within the review someone started; whoever publishes the review chooses
+whether to post it. Never on {name}'s own initiative.
 
 ## When
 

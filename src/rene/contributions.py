@@ -13,9 +13,10 @@ At review time, `check` keeps a contribution only if:
 - the session reports that the target repository does not decline AI
   contributions (its policies are gathered before the session).
 
-At publication, `rene publish` posts the review first, then each kept
-contribution, after checking again: public and not archived, nothing
-private, not already posted. The tool, not the model, adds the
+They are suggestions. `rene publish` posts the review, then only the
+suggestions someone chooses (asked in a terminal, or `--contribute`),
+after checking again: public and not archived, nothing private, not
+already posted. The tool, not the model, adds the
 reference to the review, the status and the signature.
 """
 
@@ -168,11 +169,11 @@ def preview(items: list[Contribution], config, record: dict) -> str:
     if not items:
         return "No contributions.\n"
     parts = []
-    for c in items:
-        state = f"not published: {c.problem}" if c.problem else "to publish"
+    for number, c in enumerate(items, start=1):
+        state = f"not offered: {c.problem}" if c.problem else "suggested: posted only if you choose it"
         title = f"\n\n**{c.title}**" if c.kind == "issue" else ""
         parts.append(
-            f"# {c.describe()}: {state}\n\nWhy: {c.reason}{title}\n\n{render_for(c, config, record, None)}"
+            f"# {number}. {c.describe()}: {state}\n\nWhy: {c.reason}{title}\n\n{render_for(c, config, record, None)}"
         )
     return "\n\n".join(parts)
 

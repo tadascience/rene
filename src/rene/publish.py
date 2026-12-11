@@ -24,10 +24,9 @@ declines AI reviews. Publication is refused unless:
 - the pull request's head is still the reviewed commit;
 - the token belongs to the reviewer's account.
 
-Then, if the configuration allows them, the review's contributions are
-posted: comments on issues and new issues (see `rene.contributions`),
-each checked again, and never twice. Those that fail stay pending, and
-`rene publish` tries them again.
+A review may also suggest comments on issues and new issues (see
+`rene.contributions`). They are posted only once someone chooses them,
+each checked again, and never twice.
 """
 
 import json
@@ -192,12 +191,13 @@ def publish(
     return url
 
 
-def pending_contributions(run_dir: Path) -> list[contributing.Contribution]:
-    """The contributions of a run that are still to publish."""
+def offered(run_dir: Path) -> dict[int, contributing.Contribution]:
+    """The suggestions of a run that may still be posted, by number (from 1)."""
     path = run_dir / "contributions.json"
     if not path.exists():
-        return []
-    return [c for c in contributing.load(json.loads(path.read_text())) if not c.problem and not c.url]
+        return {}
+    items = contributing.load(json.loads(path.read_text()))
+    return {i: c for i, c in enumerate(items, start=1) if not c.problem and not c.url}
 
 
 def already_posted(c: contributing.Contribution, mark: str, account: str, gh: github.GhRunner) -> str | None:
@@ -219,14 +219,15 @@ def publish_contributions(
     gh: github.GhRunner,
     reviewer_gh: Callable[[], github.GhRunner],
     config: Config,
+    chosen: set[int],
     workspace: str | None = None,
 ) -> list[tuple[contributing.Contribution, str | None]]:
-    """Post a published review's contributions: comments on issues, new
-    issues. Returns each with the reason it was not posted, or None. Those
-    not posted stay pending: `rene publish` tries them again."""
+    """Post the suggestions someone chose (numbers from `offered`) of a
+    published review: comments on issues, new issues. Returns each with the
+    reason it was not posted, or None. Those not posted can be chosen again."""
     record = json.loads((run_dir / "run.json").read_text())
     review_url = record.get("published_url")
-    pending = pending_contributions(run_dir)
+    pending = [c for i, c in offered(run_dir).items() if i in chosen]
     if not review_url or not pending:
         return []
     as_reviewer = reviewer_gh()

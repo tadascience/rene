@@ -80,6 +80,10 @@ class Environment:
     live: bool = field(default_factory=lambda: sys.stderr.isatty())
     out: Callable[[str], None] = print
     err: Callable[[str], None] = lambda message: print(message, file=sys.stderr)
+    # Asks the person running rene a question; None when nobody can answer.
+    ask: Callable[[str], str] | None = field(
+        default_factory=lambda: input if sys.stdin.isatty() and sys.stdout.isatty() else None
+    )
 
     def __post_init__(self):
         if self.layout is None:
@@ -106,7 +110,10 @@ def parser() -> argparse.ArgumentParser:
         help="you read the repository's policies: they do not decline AI reviews",
     )
     pub.add_argument(
-        "--review-only", action="store_true", help="publish the review, not its contributions to issues"
+        "--contribute",
+        metavar="N[,N...]|all",
+        help="also post these suggested contributions to issues (numbers as listed); "
+        "without it, a terminal asks for each",
     )
 
     commands.add_parser("auth", help="check the reviewer's GitHub token")
@@ -444,11 +451,11 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
         env.err(s.warning(f"the pull request has moved to {now.head_sha[:7]} since the review started."))
     if review.forbids_ai_reviews and args.dry_run:  # when publishing, the refusal says it
         env.err(s.warning(f"{prepared.pr.slug} declines AI reviews, or {env.config.name} is unsure: {review.policy_evidence}"))
-    for c in proposed:
+    for number, c in enumerate(proposed, start=1):
         if c.problem:
-            env.err(s.warning(f"not published: {c.describe()}: {c.problem}"))
+            env.err(s.warning(f"not suggested: {c.describe()}: {c.problem}"))
         else:
-            env.out(s("Contribution: ", "bold") + c.describe())
+            env.out(s(f"Suggestion {number}: ", "bold") + c.describe())
             env.out(s.wrap(s(c.reason, "dim"), indent="  ", first="  "))
     env.out(s.label("Saved", str(run_dir / "review.md"), "dim"))
     if proposed:
@@ -503,27 +510,29 @@ def review(args: argparse.Namespace, env: Environment) -> int:
 
 
 def publish_run(
-    run_dir: Path, env: Environment, policy_confirmed: bool = False, review_only: bool = False
+    run_dir: Path, env: Environment, policy_confirmed: bool = False, contribute: str | None = None
 ) -> int:
+    """Publish a run's review, then the suggested contributions someone chooses."""
     s = env.style
     record = json.loads((run_dir / "run.json").read_text())
-    resuming = bool(record.get("published_url")) and bool(publish.pending_contributions(run_dir))
+    offers = publish.offered(run_dir)
     try:
-        if resuming and not review_only:
-            url = record["published_url"]  # published before: only its contributions are left
-            env.out(s.label("Review", f"already published: {url}", "dim"))
+        if record.get("published_url") and offers:
+            env.out(s.label("Review", f"already published: {record['published_url']}", "dim"))
         else:
             url = publish.publish(
                 run_dir, env.gh, env.reviewer_gh, env.config, policy_confirmed, workspace=str(env.layout.root)
             )
             env.out(s.success("Published", url))
-        if review_only:
+        if not offers:
             return OK
+        chosen = choose(offers, contribute, run_dir, record, env)
+        if chosen is None:
+            return USAGE
         results = publish.publish_contributions(
-            run_dir, env.gh, env.reviewer_gh, env.config, workspace=str(env.layout.root)
+            run_dir, env.gh, env.reviewer_gh, env.config, chosen, workspace=str(env.layout.root)
         )
     except publish.PolicyUnclear as error:
-        s = env.style
         env.err(s.failure("Not published", str(error)))
         env.err(
             s.wrap(
@@ -533,20 +542,62 @@ def publish_run(
         )
         return NOT_PUBLISHED
     except publish.Refused as error:
-        s = env.style
         env.err(s.failure("Not published", str(error)))
         env.err(f"The review is saved; once resolved: {s.command(f'rene publish {run_dir.name}')}")
         return NOT_PUBLISHED
-    failed = [(c, why) for c, why in results if why]
     for c, why in results:
         if why:
             env.err(s.failure("Not posted", f"{c.describe()}: {why}"))
         else:
             env.out(s.success("Posted", f"{c.describe()}: {c.url}"))
-    if failed:
-        env.err(f"To try them again: {s.command(f'rene publish {run_dir.name}')}")
-        return NOT_PUBLISHED
-    return OK
+    left = publish.offered(run_dir)
+    if left:
+        env.out(s.label("Not posted", ", ".join(f"{i}. {c.describe()}" for i, c in left.items()), "dim"))
+        env.out(f"To post one later: {s.command(f'rene publish {run_dir.name} --contribute N')}")
+    return NOT_PUBLISHED if any(why for _, why in results) else OK
+
+
+def choose(
+    offers: dict[int, contributing.Contribution],
+    contribute: str | None,
+    run_dir: Path,
+    record: dict,
+    env: Environment,
+) -> set[int] | None:
+    """Which suggestions to post: those named by --contribute, or, in a
+    terminal, those the person accepts one by one. None for an invalid choice."""
+    s = env.style
+    if contribute is not None:
+        if contribute.strip().lower() == "all":
+            return set(offers)
+        try:
+            numbers = {int(n) for n in contribute.split(",") if n.strip()}
+        except ValueError:
+            numbers = {0}
+        unknown = sorted(numbers - set(offers))
+        if unknown:
+            available = ", ".join(map(str, offers)) or "none"
+            env.err(s.failure("Not posted", f"no suggestion {unknown[0]} to post (available: {available})"))
+            return None
+        return numbers
+    env.out("")
+    env.out(s(f"{env.config.name} suggests {len(offers)} contribution(s) to issues.", "bold"))
+    if env.ask is None:
+        for i, c in offers.items():
+            env.out(f"  {i}. {c.describe()}: {c.reason}")
+        env.out(f"See them in {run_dir / 'contributions.md'}.")
+        return set()
+    chosen = set()
+    for i, c in offers.items():
+        env.out("")
+        env.out(s(f"{i}. {c.describe()}", "bold"))
+        env.out(s.wrap(s(f"Why: {c.reason}", "dim")))
+        if c.kind == "issue":
+            env.out(s(c.title, "bold"))
+        env.out(s.markdown(contributing.render_for(c, env.config, record, None)))
+        if env.ask("Post it? [y/N] ").strip().lower() in ("y", "yes"):
+            chosen.add(i)
+    return chosen
 
 
 def show_auth(env: Environment) -> int:
@@ -629,7 +680,7 @@ def main(argv: list[str], env: Environment | None = None) -> int:
             return show_queue(args, env)
         if args.command == "publish":
             run_dir = publish.resolve_run(args.run, env.layout.root / "runs")
-            return publish_run(run_dir, env, args.policy_confirmed, args.review_only)
+            return publish_run(run_dir, env, args.policy_confirmed, args.contribute)
         if args.command == "auth":
             return show_auth(env)
     except (CommandError, ValueError, providers.ProviderError, publish.Refused) as error:
