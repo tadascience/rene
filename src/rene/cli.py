@@ -42,7 +42,7 @@ from pathlib import Path
 from rene import ci, context, critical, git, github, issues, policies, prompt, providers, publish, queue, runs, setup, stack
 from rene import contributions as contributing
 from rene import log as runlog
-from rene import assessment, related
+from rene import assessment, environment, related
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -75,6 +75,8 @@ class Environment:
     layout: runs.Layout | None = None  # default: the configured workspace
     remote_url: Callable[[str, str], str] = github_url
     provider: Callable[[str], providers.Provider] = providers.get
+    # Installs the reviewed project's environment before a deep session.
+    install_environment: Callable[[Path, Path], "environment.Installation | None"] = environment.install
     # gh authenticated as the reviewer, created only when publishing.
     reviewer_gh: Callable[[], github.GhRunner] | None = None
     caller_dir: Path = field(default_factory=lambda: Path(os.environ.get("RENE_CALLER_DIR", os.getcwd())))
@@ -332,6 +334,27 @@ def check_out_related(prepared: Prepared, env: Environment) -> list[related.Chec
     return done
 
 
+def install_environment(args: argparse.Namespace, env: Environment, prepared: Prepared) -> None:
+    """For a deep review allowed to run code: the project's environment,
+    installed before the session, which has no network."""
+    context = prepared.run_dir / "context" / "environment.md"
+    if args.context_only:
+        context.write_text(environment.markdown(None, environment.NOT_INSTALLED))
+        return
+    s = env.style
+    command = environment.declared(prepared.run_dir / "worktree")
+    if command:
+        env.out(s.progress(f"Installing the project's environment ({' '.join(command)})..."))
+    installed = env.install_environment(prepared.run_dir / "worktree", prepared.run_dir)
+    context.write_text(environment.markdown(installed))
+    if installed is not None:
+        prepared.record["environment"] = installed.as_record()
+        runs.write_record(prepared.run_dir, prepared.record)
+        status = "installed" if installed.ok else installed.detail
+        color = "green" if installed.ok else "yellow"
+        env.out(s.label("Environment", s(f"{' '.join(installed.command)}: {status}", color)))
+
+
 def may_run(pr: github.PullRequest, args: argparse.Namespace, env: Environment) -> bool:
     """Deep reviews run code: trusted authors' (rene.toml), or with --allow-run."""
     return pr.author in env.config.trusted_authors or args.allow_run
@@ -559,6 +582,8 @@ def review(args: argparse.Namespace, env: Environment) -> int:
         return RUN_NOT_ALLOWED
     args.mode, args.focus = method.mode, method.focus
     checkouts = check_out_related(prepared, env) if method.mode == "ecosystem" else []
+    if method.mode == "deep":
+        install_environment(args, env, prepared)
     (prepared.run_dir / "prompt.md").write_text(
         prompt.compose(
             prepared.persona_root,

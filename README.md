@@ -219,6 +219,14 @@ run`) and what it could not check. It prints the assessment
 (`assessment.md` in the run), and stops with exit status 5. Read it;
 to approve running the code, run again with `--allow-run`.
 
+The session has no network. Once running the code is allowed, if the
+reviewed commit declares a pixi environment (`pixi.toml`, or
+`pyproject.toml` with `[tool.pixi]`, and `pixi.lock`), `rene` installs
+it first in the worktree with `pixi install --frozen`, with the network
+and without the reviewer's tokens (output in `environment.log`), and
+tells the session to use it with `pixi run --frozen`.
+`context/environment.md` says what was installed, or why not.
+
 ### Stacks
 
 When a pull request is a step of a stack (it targets another pull

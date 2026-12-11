@@ -7,6 +7,7 @@ import pytest
 
 from conftest import FakeGh, pr_json
 from rene import cli, runs
+from rene.environment import Installation
 
 
 def environment(remotes, tmp_path: Path, gh: FakeGh, messages: list[str]) -> cli.Environment:
@@ -226,9 +227,20 @@ def test_deep_review_of_another_author_needs_allow_run(remotes, tmp_path):
     assert record["stage"] == "assessed" and record["assessment"] == "run_with_care"
     assert any("--deep --allow-run" in m for m in messages)
     # Preparing the context runs nothing; neither does a casual review.
+    installs = []
+    env.install_environment = lambda worktree, run_dir: installs.append(worktree) or Installation(
+        "pixi", ["pixi", "install", "--frozen"], True, "3 s"
+    )
     assert cli.main(["review", "7", "--deep", "--context-only"], env) == cli.OK
     assert cli.main(["review", "7", "--dry-run"], env) == cli.OK
+    assert installs == []
     assert cli.main(["review", "7", "--deep", "--allow-run", "--dry-run"], env) == cli.OK
+    # Allowed: the environment is installed before the session, which is told how to use it.
+    assert len(installs) == 1 and installs[0].name == "worktree"
+    run = installs[0].parent
+    assert "pixi run --frozen" in (run / "context" / "environment.md").read_text()
+    assert json.loads((run / "run.json").read_text())["environment"]["ok"] is True
+    assert "context/environment.md" in env.provider.sessions[-1].prompt
 
 
 def test_invalid_output_is_reported(remotes, tmp_path):

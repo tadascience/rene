@@ -89,7 +89,9 @@ def compose(
         execution = (
             "- You may build the code and run tests or small experiments in "
             "`worktree/`, with the project's documented commands. Do not "
-            "modify anything outside `worktree/`.\n"
+            "modify anything outside `worktree/`. There is no network: "
+            "`context/environment.md` says what was installed before the "
+            "session, and how to use it.\n"
         )
     else:
         execution = "- Read only: do not modify, build or run anything.\n"
