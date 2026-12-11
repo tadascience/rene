@@ -13,10 +13,39 @@ persona lives in [`tadascience/team`](https://github.com/tadascience/team).
 The name and persona are tada.science's: another organisation runs its
 own reviewer, with its own persona repository and account.
 
+## Setup
+
+```sh
+git clone https://github.com/tadascience/rene && cd rene
+ln -s "$PWD/bin/rene" ~/.local/bin/rene   # any directory on your PATH; needs pixi
+rene setup
+```
+
+`rene setup` is a checklist. It checks each step and, for the first one
+not done yet, says exactly what to do; run it again after each step:
+
+1. **Tools**: `git`, `gh` logged in as you, `codex` logged in (reviews
+   use your Codex subscription).
+2. **Configuration**: if there is none, a few questions (name,
+   organisation, account, persona repository, trusted authors) write
+   `rene.toml`.
+3. **The reviewer's GitHub account**: their own user account, not
+   yours, with its own email (for example a group address), two-factor
+   authentication, a profile that says it is an AI reviewer and who
+   maintains it, and no write access anywhere.
+4. **The persona repository**: public, with the reviewer's files.
+   `rene setup --write-persona DIR` writes a starter persona to adapt
+   and push.
+5. **The reviewer's token**: a classic token of the reviewer's account,
+   with only the `public_repo` scope, stored in the Keychain; `rene
+   setup` gives the link to create it and the command to store it.
+
+Exit status 0 when ready, 7 when a step is not done.
+
 ## Configuration
 
 `rene` reads `rene.toml` from `RENE_CONFIG`, or else
-`~/.config/rene/rene.toml`:
+`~/.config/rene/rene.toml`. `rene setup` writes one; all settings:
 
 ```toml
 [reviewer]
@@ -158,7 +187,8 @@ fails if it could push anywhere.
 
 Exit status: 0 done, 1 error, 2 usage, 3 CI failing or pending, 4 the
 pull request's head moved while preparing, 5 a deep review would run
-code that needs `--allow-run`, 6 not published.
+code that needs `--allow-run`, 6 not published, 7 `rene setup`: a step
+is not done yet.
 
 ### Stacks
 

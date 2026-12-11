@@ -120,11 +120,13 @@ def parse(text: str) -> Config:
     )
 
 
+def default_path() -> Path:
+    """Where the configuration is: `RENE_CONFIG`, or `~/.config/rene/rene.toml`."""
+    return Path(os.environ.get("RENE_CONFIG") or DEFAULT_PATH)
+
+
 def load(path: Path | None = None) -> Config:
-    path = path or Path(os.environ.get("RENE_CONFIG") or DEFAULT_PATH)
+    path = path or default_path()
     if not path.exists():
-        raise ConfigError(
-            f"No configuration at {path}. Create it (see `rene/config.py` or the README), "
-            "or point RENE_CONFIG to one."
-        )
+        raise ConfigError(f"No configuration at {path}. Run `rene setup`, or point RENE_CONFIG to one.")
     return parse(path.read_text())
