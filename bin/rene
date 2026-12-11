@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run the reviewer's CLI from anywhere, in its pixi environment.
+# The current directory is passed on, so that `rene review` can infer
+# the pull request from the checkout it is run in.
+self=$(readlink -f "$0")
+root=$(cd "$(dirname "$self")/.." && pwd -P)
+RENE_CALLER_DIR=$PWD exec pixi run --manifest-path "$root/pixi.toml" --frozen \
+  python -m rene "$@"

@@ -1,3 +1,230 @@
 # rene
 
-A command line for an independent AI reviewer of pull requests. Being prepared.
+A command line for an independent AI reviewer of pull requests.
+
+The reviewer is a persona: a name, a GitHub account, principles,
+review methods and knowledge, kept in a public repository. `rene` runs
+reviews with it. Each review is a fresh, isolated session that sees
+public material only, and is published as a comment under the
+reviewer's own GitHub account, which can post reviews and nothing else.
+
+The first reviewer is René, tada.science's AI team member, whose
+persona lives in [`tadascience/team`](https://github.com/tadascience/team).
+The name and persona are tada.science's: another organisation runs its
+own reviewer, with its own persona repository and account.
+
+## Configuration
+
+`rene` reads `rene.toml` from `RENE_CONFIG`, or else
+`~/.config/rene/rene.toml`:
+
+```toml
+[reviewer]
+name = "René"                   # how the reviewer is named in reviews
+organisation = "tada.science"   # who the reviewer works for
+account = "rene-tada"           # the GitHub account that publishes reviews
+persona = "tadascience/team"    # repository with the persona, methods and knowledge
+persona_ref = "main"
+persona_dir = "rene"            # the reviewer's directory in it
+knowledge_dir = "knowledge"     # shared knowledge in it ("" for none)
+
+[publication]
+keychain_service = "tada.rene.github-token"
+
+[deep]
+trusted_authors = ["romainfrancois"]   # whose code deep reviews run without asking
+
+[privacy]
+forbidden = ['acme/private-repo\b']    # never in a published review
+
+[paths]
+workspace = "~/.local/share/rene"      # mirrors and runs
+codex_home = "~/.config/rene/codex"
+```
+
+The persona directory holds `README.md`, `principles.md`,
+`methods/casual.md`, `methods/deep.md`, `methods/ecosystem.md`,
+`review-format.md` and, optionally, `stacks.md`.
+
+## Use
+
+### What to review
+
+```sh
+cd xeus-r && rene queue          # the repository of the current directory
+rene queue tadascience/shi
+```
+
+`rene queue` lists the open pull requests in the order the reviewer
+should review them, each with a suggested method and the command to run:
+
+1. **To review**: CI passed (or there is none) and the reviewer has not
+   published a review of the current head. Pull requests never reviewed
+   come first, then those with new commits since the last review;
+   within each, the smallest first (quick wins), then the longest
+   waiting. A local dry run of the head is noted, since it is not
+   published.
+2. **Waiting**: CI running. **Blocked**: CI failing. **Up to date**:
+   the reviewer reviewed the current head. **Draft**.
+
+Each comes with the method that is likely, from what the repository
+declares critical in `.github/review.toml` (see
+[`critical-paths.md`](https://github.com/tadascience/team/blob/main/critical-paths.md))
+on the base branch, or on the default branch when the base branch has
+none, as for a step of a stack whose integration branch predates the
+file, and from the size of the change (500 lines or more: at least
+deep). The suggested command has no method: the reviewer chooses it
+when reviewing.
+
+### Review
+
+```sh
+rene review tadascience/shi#45 --dry-run
+rene review https://github.com/tadascience/shi/pull/45 --deep --focus "R object lifetimes" --dry-run
+cd shi && rene review --dry-run                # the pull request of the current branch
+rene review tadascience/shi#45 --context-only   # prepare only, no model
+```
+
+`bin/rene` runs the tool in its pixi environment from any directory. To
+type `rene` alone, link it from a directory on your `PATH`, for example
+`ln -s "$PWD/bin/rene" ~/.local/bin/rene`.
+
+| Option | Effect |
+| --- | --- |
+| `TARGET` | A pull request URL, number, or `owner/repo#number`. Default: the pull request of the current branch |
+| `--casual`, `--deep`, `--ecosystem` | Review method. Default: the reviewer chooses, in a short read-only session, from the declared critical paths, the changed files and the knowledge. With `--context-only`, the likely method from `rene queue` is used |
+| `--focus TEXT` | What the review should look at first |
+| `--ignore-ci` | Review even if CI is failing or pending (recorded in the run) |
+| `--persona-ref REF` | Branch of the persona repository to use, for trying a change to a method |
+| `--allow-run` | Let a deep review build and run code from an author not in `trusted_authors`. Read the changes to build scripts, tasks and tests first |
+| `--provider NAME` | Who runs the session. Default and only one so far: `codex` |
+| `--model MODEL` | Model to use. Default: the provider's default |
+| `--context-only` | Prepare the session's workspace, without starting it |
+| `--dry-run` | Run the review and show it, without publishing it |
+
+Without `--context-only` or `--dry-run`, `rene review` publishes the
+review: running it is the approval to publish. An agent that runs
+`rene` on someone's behalf should use `--dry-run`, show the review, and
+ask before `rene publish`.
+
+### Publish
+
+```sh
+rene publish <run>    # a run directory, or its name under the runs directory
+rene auth             # check the reviewer's token: login, scopes, push access
+```
+
+Publication posts one review comment (`event=COMMENT`, never approve or
+request changes) on the reviewed commit (`commit_id`). The reviewer
+publishes on any public repository, unless the repository declines AI
+reviews. Publication is refused, and the run kept for later, unless:
+
+- the repository is public and not archived (checked before the
+  session, too);
+- the reviewer found no policy of the repository declining AI reviews:
+  each review reports it, quoting the contribution guidelines or code of
+  conduct, and "unsure" counts as declining;
+- the review has no privacy problems;
+- the pull request is open and still at the reviewed commit;
+- the token belongs to the reviewer's account;
+- the run was not published already.
+
+Before each review, `rene` gathers the repository's contribution
+policies (on the base branch), those of its owner's `.github`
+repository, and the documents they link to, one level deep: GitHub
+files and repositories through the API, other pages over HTTPS as text
+(`src/rene/policies.py`). The reviewer reads them in
+`context/policies/`.
+
+When the reviewer is unsure about a repository's policy, the review is
+not published. You may read the evidence the reviewer quotes and the
+policies themselves, then confirm: `rene publish <run>
+--policy-confirmed`. The confirmation is recorded in `run.json`.
+
+The reviewer's token is a classic GitHub token of its account, with
+only the `public_repo` scope. It lives in the macOS Keychain
+(`RENE_GH_TOKEN` overrides it on other systems):
+
+```sh
+security add-generic-password -a ACCOUNT -s KEYCHAIN_SERVICE -w
+```
+
+It is read only at publication and never passed to a review session;
+Codex's sandbox cannot read the Keychain. The tool uses it for nothing
+but reading who the reviewer is and posting reviews: any other `gh`
+call with it is refused. Give the reviewer's account no write access to
+any repository, so that GitHub itself refuses a push; `rene auth`
+fails if it could push anywhere.
+
+Exit status: 0 done, 1 error, 2 usage, 3 CI failing or pending, 4 the
+pull request's head moved while preparing, 5 a deep review would run
+code that needs `--allow-run`, 6 not published.
+
+### Stacks
+
+When a pull request is a step of a stack (it targets another pull
+request's branch, down to an integration pull request into the default
+branch), or integrates one, `rene` says so (`Stack:` in the output, a
+`Stack` row in the published header, `step of` / `integrates` in
+`rene queue`), and gives the reviewer `context/stack.md`: the pull
+requests below, beside and into it, and the integration pull request's
+description, which usually holds the plan. The instructions then
+include the persona's `stacks.md`: how to review a step against the
+plan, not for what later steps will do.
+
+### Output
+
+In a terminal, `rene` uses colours and wraps text to its width (at
+most 100 columns), and shows the review as text rather than Markdown.
+While a session runs, the reviewer's narration is printed as it comes,
+and a status line, updated in place, shows the elapsed time, the
+number of commands and the current one; a summary follows when the
+session ends. The session's full log stays in
+`provider/<name>/events.jsonl`. `NO_COLOR=1` turns colours off,
+`FORCE_COLOR=1` keeps them when the output is piped. The review
+published on GitHub, and `review.md`, stay Markdown.
+
+## Providers
+
+Codex (`src/rene/providers/codex.py`) runs with the existing Codex
+subscription, but with the reviewer's own Codex home (`codex_home`, or
+`RENE_CODEX_HOME`), created on first use with a link to the login.
+Your Codex configuration and global instructions are not loaded. The
+session is not saved, has no web search, apps, plugins or memories, and
+runs in Codex's sandbox without network: read-only, or writable in the
+run directory for deep reviews.
+
+Codex's read-only sandbox still lets the session read files elsewhere
+on the machine. The instructions forbid it, and the tool checks every
+review for private paths, tokens and the configured `forbidden`
+patterns before it may be published.
+
+## What a run contains
+
+Runs live in the workspace (`workspace`, or `RENE_WORKSPACE`), in
+`runs/<owner>-<repo>-<number>-<sha>-<time>/`:
+
+- `worktree/`: the code at the reviewed commit, a detached worktree of a
+  bare mirror in `mirrors/`. Never your own checkout.
+- `context/`: the pull request, its discussion, diff and CI checks, the
+  repository's policies, its critical paths, its stack, and the
+  reviewer's files from the persona repository at a recorded commit
+  (`context/persona/`).
+- `prompt.md`: the reviewer's instructions for the session.
+- `run.json`: what was reviewed, with which method, and the revisions
+  used.
+- After a review: `review.json` (the session's output), `review.md` (the
+  comment as it would be published), and `provider/` (the session's
+  events and errors).
+
+Only public material goes into a run.
+
+## Develop
+
+```sh
+pixi run test
+```
+
+The code is plain Python, standard library only. `src/rene/__init__.py`
+lists the modules. Tests use local Git repositories in place of GitHub,
+a fake `gh` (`tests/conftest.py`) and their own configuration.

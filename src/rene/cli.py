@@ -1,0 +1,506 @@
+"""The reviewer's command line.
+
+    rene queue [REPOSITORY]
+    rene publish RUN
+    rene auth
+    rene review [TARGET] [--deep | --ecosystem] [--focus TEXT]
+                [--ignore-ci] [--allow-run] [--persona-ref REF]
+                [--provider codex] [--model MODEL]
+                (--context-only | --dry-run)
+
+`rene queue` lists the open pull requests of a repository (by default,
+the one checked out in the current directory) in the order the reviewer
+should review them, with a suggested method and command for each.
+
+TARGET is a pull request URL, a number, or `owner/repo#number`. Without
+it, the reviewer reviews the pull request of the branch checked out in the
+current directory.
+
+`rene review` prepares, reviews and publishes under the reviewer's
+account: running it is the approval to publish. Who the reviewer is
+comes from `rene.toml` (see `rene/config.py`).
+`--context-only` stops before the session, `--dry-run` before
+publication; `rene publish` then publishes a dry run.
+"""
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from rene import ci, context, critical, git, github, policies, prompt, providers, publish, queue, runs, stack
+from rene import review as reviews
+from rene.config import Config, ConfigError
+from rene.config import load as load_config
+from rene.shell import CommandError
+from rene.terminal import Progress, Style
+
+# Exit statuses.
+OK = 0
+ERROR = 1
+USAGE = 2
+CI_BLOCKED = 3
+HEAD_MOVED = 4
+RUN_NOT_ALLOWED = 5
+NOT_PUBLISHED = 6
+
+EFFORT = {"casual": "medium", "deep": "high", "ecosystem": "high"}
+
+
+def github_url(owner: str, repo: str) -> str:
+    return f"https://github.com/{owner}/{repo}.git"
+
+
+@dataclass
+class Environment:
+    """What the CLI talks to. Tests replace parts of it."""
+
+    config: Config = field(default_factory=load_config)
+    gh: github.GhRunner = github.run_gh
+    layout: runs.Layout | None = None  # default: the configured workspace
+    remote_url: Callable[[str, str], str] = github_url
+    provider: Callable[[str], providers.Provider] = providers.get
+    # gh authenticated as the reviewer, created only when publishing.
+    reviewer_gh: Callable[[], github.GhRunner] | None = None
+    caller_dir: Path = field(default_factory=lambda: Path(os.environ.get("RENE_CALLER_DIR", os.getcwd())))
+    http: policies.HttpGet = policies.http_get
+    style: Style = field(default_factory=Style.detect)
+    # A status line updated in place, only when standard error is a terminal.
+    live: bool = field(default_factory=lambda: sys.stderr.isatty())
+    out: Callable[[str], None] = print
+    err: Callable[[str], None] = lambda message: print(message, file=sys.stderr)
+
+    def __post_init__(self):
+        if self.layout is None:
+            self.layout = runs.Layout.for_workspace(self.config.workspace)
+        if self.reviewer_gh is None:
+            self.reviewer_gh = lambda: publish.gh_as_reviewer(publish.read_token(self.config))
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="rene", description="An independent AI reviewer of pull requests.")
+    commands = p.add_subparsers(dest="command", required=True)
+
+    q = commands.add_parser("queue", help="suggest which pull requests to review, in order")
+    q.add_argument("repository", nargs="?", help="owner/repo (default: the repository of the current directory)")
+
+    pub = commands.add_parser("publish", help="publish the review of a dry run")
+    pub.add_argument("run", help="run directory, or its name under the runs directory")
+    pub.add_argument(
+        "--policy-confirmed",
+        action="store_true",
+        help="you read the repository's policies: they do not decline AI reviews",
+    )
+
+    commands.add_parser("auth", help="check the reviewer's GitHub token")
+
+    review = commands.add_parser("review", help="review a pull request")
+    review.add_argument("target", nargs="?", help="pull request URL, number, or owner/repo#number")
+    mode = review.add_mutually_exclusive_group()
+    for method in critical.METHODS:
+        mode.add_argument(f"--{method}", dest="mode", action="store_const", const=method, help=f"{method} review")
+    review.set_defaults(mode=None)  # None: the reviewer decides
+    review.add_argument("--focus", help="what the review should look at first")
+    review.add_argument("--ignore-ci", action="store_true", help="review even if CI is failing or pending")
+    review.add_argument(
+        "--allow-run",
+        action="store_true",
+        help="let a deep review run code from an author who is not trusted in rene.toml",
+    )
+    review.add_argument("--persona-ref", help="branch of the persona repository to use (default: rene.toml's)")
+    review.add_argument("--provider", default="codex", help="who runs the session (default: codex)")
+    review.add_argument("--model", help="model to use (default: the provider's default)")
+    stage = review.add_mutually_exclusive_group()
+    stage.add_argument("--context-only", action="store_true", help="prepare the session's workspace, without starting it")
+    stage.add_argument("--dry-run", action="store_true", help="run the review and show it, without publishing it")
+    return p
+
+
+@dataclass
+class Prepared:
+    pr: github.PullRequest
+    status: ci.CiStatus
+    run_dir: Path
+    persona_sha: str
+    persona_root: Path
+    matches: list[critical.Match]
+    record: dict
+
+
+def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
+    """Steps 1 to 5: everything up to starting the session."""
+    # 1. The pull request and its head commit.
+    pr = github.view_pull_request(args.target, env.caller_dir, env.gh)
+    s = env.style
+    env.out(f"{s(pr.title, 'bold')} {s(pr.url, 'dim')}")
+    env.out(s.label("Head commit", f"{pr.head_sha[:7]} (by @{pr.author})"))
+    if pr.state != "OPEN" or pr.is_draft:
+        env.err(f"Note: the pull request is {'a draft' if pr.is_draft else pr.state.lower()}.")
+    if args.target is None:
+        local = git.head(env.caller_dir)
+        if local and local != pr.head_sha:
+            env.err(f"Note: this checkout is at {local[:7]}; {env.config.name} reviews the pushed head {pr.head_sha[:7]}.")
+
+    # 2. CI of that commit.
+    status = ci.summarize(pr.checks)
+    env.out(f"{s('CI:', 'bold')} {s.ci(status.overall)}")
+    if not ci.allows_review(status):
+        for check in status.blocking():
+            env.err(f"  {s.ci(check.state)}: {check.name} {s(f'({check.detail})', 'dim')}")
+        if not args.ignore_ci:
+            env.err(s.failure("Not reviewed", f"{env.config.name} does not review a commit whose CI is failing or pending. Use --ignore-ci to review anyway."))
+            return CI_BLOCKED
+        env.err("Reviewing anyway (--ignore-ci).")
+
+    # Publishing: check the repository before spending a review on it.
+    if not (args.context_only or args.dry_run):
+        try:
+            publish.check_repository(pr.slug, env.gh)
+        except publish.Refused as error:
+            env.err(s.failure("Not reviewed", f"{env.config.name} will not publish there: {error}. Use --dry-run to review without publishing."))
+            return NOT_PUBLISHED
+
+    # Deep reviews run code: only trusted authors', unless allowed.
+    if args.mode == "deep" and not args.context_only and not may_run(pr, args, env):
+        return RUN_NOT_ALLOWED
+
+    # 3. The code at that commit, in its own worktree.
+    layout = env.layout
+    run_dir = layout.new_run(pr.owner, pr.repo, pr.number, pr.head_sha)
+    mirror = git.ensure_mirror(layout.mirror(pr.owner, pr.repo))
+    fetched = git.fetch(
+        mirror,
+        env.remote_url(pr.owner, pr.repo),
+        f"refs/pull/{pr.number}/head",
+        f"refs/rene/pull/{pr.number}",
+    )
+    if fetched != pr.head_sha:
+        env.err(f"The pull request's head moved to {fetched[:7]} while preparing. Run again.")
+        return HEAD_MOVED
+    git.add_worktree(mirror, run_dir / "worktree", pr.head_sha)
+
+    # 4. The reviewer's persona, methods and knowledge, at a recorded commit.
+    cfg = env.config
+    args.persona_ref = args.persona_ref or cfg.persona_ref
+    persona_mirror = git.ensure_mirror(layout.mirror(cfg.persona_owner, cfg.persona_repo))
+    persona_sha = git.fetch(
+        persona_mirror,
+        env.remote_url(cfg.persona_owner, cfg.persona_repo),
+        f"refs/heads/{args.persona_ref}",
+        "refs/rene/persona",
+    )
+    persona_root = run_dir / "context" / "persona"
+    git.extract(persona_mirror, persona_sha, cfg.persona_paths(), persona_root)
+
+    # 5. The pull request's public context: where it stands in a stack, and
+    # what the repository declares critical (on the base branch, or else
+    # on the default branch).
+    found = stack.find(pr, env.gh)
+    rules, rules_branch, _ = critical.for_base(pr.slug, pr.base_ref, lambda: found.default_branch, env.gh)
+    matches = critical.match(rules, pr.files)
+    (run_dir / "context").mkdir(parents=True, exist_ok=True)
+    (run_dir / "context" / "critical.md").write_text(
+        critical.markdown(rules, matches, source=rules_branch, base=pr.base_ref)
+    )
+    (run_dir / "context" / "stack.md").write_text(stack.markdown(found, pr))
+    context.write_context(
+        run_dir / "context",
+        pr,
+        status,
+        github.diff(pr, env.gh),
+        github.review_comments(pr, env.gh),
+        args.focus,
+    )
+    gathered = policies.gather(pr.slug, pr.base_ref, env.gh, env.http)
+    policies.write(run_dir / "context" / "policies", gathered)
+
+    record = {
+        "pull_request": pr.url,
+        "repository": pr.slug,
+        "number": pr.number,
+        "head_sha": pr.head_sha,
+        "author": pr.author,
+        "mode": None,
+        "focus": args.focus,
+        "persona_ref": args.persona_ref,
+        "persona_sha": persona_sha,
+        "ci": status.overall,
+        "ci_ignored": args.ignore_ci and not ci.allows_review(status),
+        "stack": found.summary() or None,
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "stage": "context",
+    }
+    runs.write_record(run_dir, record)
+    env.out(s.label("Methodology", f"{cfg.persona}@{persona_sha[:7]} ({args.persona_ref})"))
+    unread = f", {len(gathered.unread)} linked not read" if gathered.unread else ""
+    env.out(s.label("Policies", f"{len(gathered.documents)} documents{unread}"))
+    if found:
+        env.out(s.label("Stack", found.summary().replace("`", "")))
+    env.out(s.label("Prepared", str(run_dir), "dim"))
+    return Prepared(pr, status, run_dir, persona_sha, persona_root, matches, record)
+
+
+def may_run(pr: github.PullRequest, args: argparse.Namespace, env: Environment) -> bool:
+    if pr.author in env.config.trusted_authors or args.allow_run:
+        return True
+    env.err(
+        f"A deep review builds and runs the code of @{pr.author}. Read the pull request's changes "
+        "to build scripts, tasks and tests, then use --allow-run to proceed."
+    )
+    return False
+
+
+@dataclass
+class Method:
+    mode: str
+    focus: str | None
+    source: str  # "requested", "reviewer" or "suggested"
+    reasons: list[str]
+
+
+def choose_method(args: argparse.Namespace, env: Environment, prepared: Prepared) -> Method:
+    """The method of the review: as requested, or chosen by the reviewer.
+
+    Without a session (--context-only), the suggestion from the declared
+    critical paths and the size of the change stands in for the reviewer's choice.
+    """
+    if args.mode:
+        return Method(args.mode, args.focus, "requested", [])
+    if args.context_only:
+        mode, reasons = critical.suggest(prepared.matches, prepared.pr.changed_lines)
+        return Method(mode, args.focus, "suggested", reasons)
+
+    env.out(env.style.progress(f"{env.config.name} is choosing the method..."))
+    progress = Progress(env.style, env.out, env.live, narrate=False)
+    try:
+        result = env.provider(args.provider)(
+            providers.Session(
+                run_dir=prepared.run_dir,
+                prompt=prompt.compose_triage(
+                    prepared.persona_root, prepared.persona_sha, prepared.pr, args.focus, env.config
+                ),
+                schema=prompt.TRIAGE_SCHEMA,
+                writable=False,
+                effort="low",
+                model=args.model,
+                name="triage",
+                progress=progress,
+                provider_home=env.config.codex_home,
+            )
+        )
+    finally:
+        progress.finish()
+    (prepared.run_dir / "triage.json").write_text(json.dumps(result.output, indent=2) + "\n")
+    choice = prompt.parse_triage(result.output)
+    focus = args.focus or choice["focus"] or None
+    return Method(choice["mode"], focus, "reviewer", choice["reasons"])
+
+
+def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) -> int:
+    """Steps 6 to 8: run the session, check its output, check the head again."""
+    run_dir, record = prepared.run_dir, prepared.record
+
+    # 6. A fresh, isolated session.
+    provider = env.provider(args.provider)
+    env.out(env.style.progress(f"Reviewing with {args.provider} ({args.mode})..."))
+    session = providers.Session(
+        run_dir=run_dir,
+        prompt=(run_dir / "prompt.md").read_text(),
+        schema=reviews.SCHEMA,
+        writable=args.mode == "deep",
+        effort=EFFORT[args.mode],
+        model=args.model,
+        name="review",
+        progress=Progress(env.style, env.out, env.live, name=env.config.name),
+        provider_home=env.config.codex_home,
+    )
+    try:
+        result = provider(session)
+    finally:
+        env.out(env.style.progress(session.progress.finish()))
+    (run_dir / "review.json").write_text(json.dumps(result.output, indent=2) + "\n")
+
+    # 7. Validate, render, and look for anything private.
+    try:
+        review = reviews.parse(result.output)
+    except reviews.InvalidReview as error:
+        env.err(f"The session's output is not a valid review: {error}. See {run_dir / 'review.json'}")
+        return ERROR
+    review = reviews.relativize(review, str(run_dir))
+    header = reviews.Header(
+        repository=prepared.pr.slug,
+        head_sha=prepared.pr.head_sha,
+        mode=args.mode,
+        focus=args.focus,
+        mode_source=record["mode_source"],
+        provider=result.provider,
+        model=result.model,
+        persona_sha=prepared.persona_sha,
+        ci=prepared.status.overall,
+        ci_ignored=record["ci_ignored"],
+        stack=record.get("stack"),
+    )
+    markdown = reviews.render(review, header, env.config)
+    (run_dir / "review.md").write_text(markdown)
+    private = reviews.privacy_problems(markdown, env.config.forbidden, str(env.layout.root))
+
+    # 8. Has the pull request moved on during the review?
+    now = github.view_pull_request(prepared.pr.url, None, env.gh)
+    moved = now.head_sha != prepared.pr.head_sha
+
+    record.update(
+        stage="reviewed",
+        provider=result.provider,
+        model=result.model,
+        findings=len(review.findings),
+        privacy_problems=private,
+        head_moved_to=now.head_sha if moved else None,
+        forbids_ai_reviews=review.forbids_ai_reviews,
+        policy_evidence=review.policy_evidence,
+    )
+    runs.write_record(run_dir, record)
+
+    s = env.style
+    env.out("")
+    env.out(s.markdown(markdown))
+    env.out("")
+    if private:
+        env.err(s.warning(f"the review contains {', '.join(private)}. It must not be published as is."))
+    if moved:
+        env.err(s.warning(f"the pull request has moved to {now.head_sha[:7]} since the review started."))
+    if review.forbids_ai_reviews and args.dry_run:  # when publishing, the refusal says it
+        env.err(s.warning(f"{prepared.pr.slug} declines AI reviews, or {env.config.name} is unsure: {review.policy_evidence}"))
+    env.out(s.label("Saved", str(run_dir / "review.md"), "dim"))
+    return OK
+
+
+def review(args: argparse.Namespace, env: Environment) -> int:
+    prepared = prepare(args, env)
+    if isinstance(prepared, int):
+        return prepared
+
+    method = choose_method(args, env, prepared)
+    s = env.style
+    focus = f", focus: {method.focus}" if method.focus else ""
+    source = env.config.name if method.source == "reviewer" else method.source
+    env.out(s.wrap(f"{s.mode(method.mode)} ({source}){focus}", indent="  ", first=s("Method: ", "bold")))
+    for reason in method.reasons:
+        env.out(s.wrap(s(reason, "dim"), indent="    ", first=s("  - ", "dim")))
+    if method.mode == "deep" and not args.context_only and not may_run(prepared.pr, args, env):
+        return RUN_NOT_ALLOWED
+    args.mode, args.focus = method.mode, method.focus
+    (prepared.run_dir / "prompt.md").write_text(
+        prompt.compose(
+            prepared.persona_root,
+            prepared.persona_sha,
+            prepared.pr,
+            method.mode,
+            method.focus,
+            env.config,
+            stacked=bool(prepared.record.get("stack")),
+        )
+    )
+    if method.focus and not (prepared.run_dir / "context" / "focus.md").exists():
+        (prepared.run_dir / "context" / "focus.md").write_text(f"# Requested focus\n\n{method.focus}\n")
+    prepared.record.update(mode=method.mode, focus=method.focus, mode_source=method.source, mode_reasons=method.reasons)
+    runs.write_record(prepared.run_dir, prepared.record)
+
+    if args.context_only:
+        env.out("  " + s.label("Instructions", str(prepared.run_dir / "prompt.md"), "dim"))
+        return OK
+    status = run_session(args, env, prepared)
+    if status != OK or args.dry_run:
+        return status
+    return publish_run(prepared.run_dir, env)
+
+
+def publish_run(run_dir: Path, env: Environment, policy_confirmed: bool = False) -> int:
+    try:
+        url = publish.publish(
+            run_dir, env.gh, env.reviewer_gh, env.config, policy_confirmed, workspace=str(env.layout.root)
+        )
+    except publish.PolicyUnclear as error:
+        s = env.style
+        env.err(s.failure("Not published", str(error)))
+        env.err(
+            s.wrap(
+                "The review is saved. If you read the repository's policies and they do not decline "
+                f"AI reviews: {s.command(f'rene publish {run_dir.name} --policy-confirmed')}"
+            )
+        )
+        return NOT_PUBLISHED
+    except publish.Refused as error:
+        s = env.style
+        env.err(s.failure("Not published", str(error)))
+        env.err(f"The review is saved; once resolved: {s.command(f'rene publish {run_dir.name}')}")
+        return NOT_PUBLISHED
+    env.out(env.style.success("Published", url))
+    return OK
+
+
+def show_auth(env: Environment) -> int:
+    try:
+        gh = env.reviewer_gh()
+    except publish.Refused as error:
+        env.err(str(error))
+        return NOT_PUBLISHED
+    who = publish.login(gh)
+    granted = publish.scopes(gh)
+    s = env.style
+    env.out(s.label("Token of", who))
+    env.out(s.label("Scopes", ", ".join(granted) or "(none reported)"))
+    if who != env.config.account:
+        env.err(s.failure("Wrong token", f"This token is not {env.config.account}'s."))
+        return NOT_PUBLISHED
+    extra = [scope for scope in granted if scope != "public_repo"]
+    if extra:
+        env.err(s.warning(f"more than public_repo is granted: {', '.join(extra)}. {env.config.name} needs only public_repo."))
+    pushable = publish.pushable_repositories(gh)
+    if pushable:
+        env.err(s.warning(f"{env.config.name} could push code to: {', '.join(pushable)}. It should only post reviews."))
+        return NOT_PUBLISHED
+    env.out(s.label("Push access", f"none ({env.config.name} can only post reviews)", "green"))
+    return OK
+
+
+def show_queue(args: argparse.Namespace, env: Environment) -> int:
+    repository = args.repository or github.current_repository(env.caller_dir, env.gh)
+    pull_requests = github.open_pull_requests(repository, queue.LIST_FIELDS, env.gh)
+    dry_runs = queue.local_dry_run_heads(env.layout.root / "runs", repository)
+    rules: dict[str, list] = {}
+
+    def rules_for(base: str) -> list:
+        if base not in rules:
+            rules[base] = critical.for_base(repository, base, lambda: stack.default_branch(repository, env.gh), env.gh)[0]
+        return rules[base]
+
+    items = queue.prioritize(pull_requests, rules_for, dry_runs, env.config.account)
+    env.out(queue.render(repository, items, env.style, local=args.repository is None))
+    return OK
+
+
+def main(argv: list[str], env: Environment | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        env = env or Environment()
+    except ConfigError as error:
+        print(f"rene: {error}", file=sys.stderr)
+        return USAGE
+    try:
+        if args.command == "review":
+            return review(args, env)
+        if args.command == "queue":
+            return show_queue(args, env)
+        if args.command == "publish":
+            run_dir = publish.resolve_run(args.run, env.layout.root / "runs")
+            return publish_run(run_dir, env, args.policy_confirmed)
+        if args.command == "auth":
+            return show_auth(env)
+    except (CommandError, ValueError, providers.ProviderError, publish.Refused) as error:
+        env.err(env.style.failure("rene", str(error)))
+        return ERROR
+    return USAGE

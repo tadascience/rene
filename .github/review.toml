@@ -1,0 +1,17 @@
+# What a reviewer should treat as critical in this repository
+# (https://github.com/tadascience/team/blob/main/critical-paths.md).
+
+[[critical]]
+paths = ["src/rene/publish.py", "src/rene/review.py"]
+reason = "publication: the reviewer's token, what may be published, the privacy scan"
+review = "deep"
+
+[[critical]]
+paths = ["src/rene/providers/", "src/rene/context.py", "src/rene/policies.py", "src/rene/prompt.py"]
+reason = "isolation of review sessions: what they see, run and are told"
+review = "deep"
+
+[[critical]]
+paths = ["src/rene/config.py", "README.md"]
+reason = "the configuration other organisations rely on"
+review = "ecosystem"
