@@ -147,6 +147,8 @@ class FakeGh:
             if not args[1].split("?")[0].endswith("review.toml") or self.critical is None:
                 raise CommandError("`gh api` failed: gh: Not Found (HTTP 404)")
             return self.critical
+        if args[0] == "api" and re.fullmatch(r"repos/[^/]+/[^/]+/issues\?.*", args[1]):
+            return "[]"  # a repository's recent issues
         if args[0] == "api":
             return self.inline
         raise AssertionError(f"unexpected gh call: {args}")

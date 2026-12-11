@@ -32,6 +32,9 @@ def outcome(record: dict) -> str:
         if record.get("forbids_ai_reviews"):
             return "reviewed, not published: the repository may decline AI reviews"
         return "reviewed, not published"
+    if record.get("stage") == "assessed":
+        recommendation = (record.get("assessment") or "").replace("_", " ")
+        return f"assessed before running the code, not run (recommendation: {recommendation})"
     return "context only"
 
 

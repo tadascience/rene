@@ -6,7 +6,7 @@
     rene publish RUN
     rene auth
     rene review [TARGET] [--deep | --ecosystem] [--focus TEXT]
-                [--ignore-ci] [--allow-run] [--persona-ref REF]
+                [--ignore-ci] [--allow-run COMMIT] [--persona-ref REF]
                 [--provider codex|claude|vibe] [--model MODEL]
                 (--context-only | --dry-run)
 
@@ -29,6 +29,7 @@ publication; `rene publish` then publishes a dry run.
 """
 
 import argparse
+import dataclasses
 import json
 import os
 import re
@@ -41,6 +42,7 @@ from pathlib import Path
 from rene import ci, context, critical, git, github, issues, policies, prompt, providers, publish, queue, runs, setup, stack
 from rene import contributions as contributing
 from rene import log as runlog
+from rene import assessment, environment, related
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -73,6 +75,8 @@ class Environment:
     layout: runs.Layout | None = None  # default: the configured workspace
     remote_url: Callable[[str, str], str] = github_url
     provider: Callable[[str], providers.Provider] = providers.get
+    # Installs the reviewed project's environment before a deep session.
+    install_environment: Callable[[Path, Path], "environment.Installation | None"] = environment.install
     # gh authenticated as the reviewer, created only when publishing.
     reviewer_gh: Callable[[], github.GhRunner] | None = None
     caller_dir: Path = field(default_factory=lambda: Path(os.environ.get("RENE_CALLER_DIR", os.getcwd())))
@@ -138,8 +142,9 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--ignore-ci", action="store_true", help="review even if CI is failing or pending")
     review.add_argument(
         "--allow-run",
-        action="store_true",
-        help="let a deep review run code from an author who is not trusted in rene.toml",
+        metavar="COMMIT",
+        help="let a deep review run the code of an author not trusted in rene.toml, "
+        "at this commit (the one assessed, at least 7 characters)",
     )
     review.add_argument("--persona-ref", help="branch of the persona repository to use (default: rene.toml's)")
     review.add_argument(
@@ -195,10 +200,6 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
         except publish.Refused as error:
             env.err(s.failure("Not reviewed", f"{env.config.name} will not publish there: {error}. Use --dry-run to review without publishing."))
             return NOT_PUBLISHED
-
-    # Deep reviews run code: only trusted authors', unless allowed.
-    if args.mode == "deep" and not args.context_only and not may_run(pr, args, env):
-        return RUN_NOT_ALLOWED
 
     # 3. The code at that commit, in its own worktree.
     layout = env.layout
@@ -310,14 +311,113 @@ def contribution_targets(pr: github.PullRequest, behind: issues.Gathered, cfg: C
     return [pr.slug] + others[:MAX_OTHER_REPOSITORIES]
 
 
-def may_run(pr: github.PullRequest, args: argparse.Namespace, env: Environment) -> bool:
-    if pr.author in env.config.trusted_authors or args.allow_run:
-        return True
-    env.err(
-        f"A deep review builds and runs the code of @{pr.author}. Read the pull request's changes "
-        "to build scripts, tasks and tests, then use --allow-run to proceed."
+def check_out_related(prepared: Prepared, env: Environment) -> list[related.Checkout]:
+    """For an ecosystem review: the related repositories, checked out."""
+    pr, cfg = prepared.pr, env.config
+    slugs = related.candidates(pr.slug, cfg.related_to(pr.slug), prepared.record.get("issues", []))
+    if not slugs:
+        return []
+    visibility = issues.Visibility(env.gh)
+    done, skipped = related.checkout(
+        prepared.run_dir,
+        slugs,
+        env.layout,
+        env.remote_url,
+        lambda slug: stack.default_branch(slug, env.gh),
+        visibility.public,
     )
+    (prepared.run_dir / "related").mkdir(exist_ok=True)
+    (prepared.run_dir / "related" / "README.md").write_text(related.markdown(done, skipped))
+    prepared.record["related_checkouts"] = [dataclasses.asdict(c) for c in done]
+    runs.write_record(prepared.run_dir, prepared.record)
+    s = env.style
+    env.out(s.label("Related", ", ".join(f"{c.repository}@{c.sha[:7]}" for c in done) or "none checked out"))
+    return done
+
+
+def install_environment(args: argparse.Namespace, env: Environment, prepared: Prepared) -> None:
+    """For a deep review allowed to run code: the project's environment,
+    installed before the session, which has no network."""
+    context = prepared.run_dir / "context" / "environment.md"
+    if args.context_only:
+        context.write_text(environment.markdown(None, environment.NOT_INSTALLED))
+        return
+    s = env.style
+    command = environment.declared(prepared.run_dir / "worktree")
+    if command:
+        env.out(s.progress(f"Installing the project's environment ({' '.join(command)})..."))
+    installed = env.install_environment(prepared.run_dir / "worktree", prepared.run_dir)
+    context.write_text(environment.markdown(installed))
+    if installed is not None:
+        prepared.record["environment"] = installed.as_record()
+        runs.write_record(prepared.run_dir, prepared.record)
+        status = "installed" if installed.ok else installed.detail
+        color = "green" if installed.ok else "yellow"
+        env.out(s.label("Environment", s(f"{' '.join(installed.command)}: {status}", color)))
+
+
+def may_run(pr: github.PullRequest, args: argparse.Namespace, env: Environment) -> bool:
+    """Deep reviews run code: trusted authors' (rene.toml), or that of the
+    commit approved with --allow-run, the one assessed."""
+    if pr.author in env.config.trusted_authors:
+        return True
+    approved = (args.allow_run or "").lower()
+    if len(approved) >= 7 and pr.head_sha.startswith(approved):
+        return True
+    if approved:
+        env.err(
+            env.style.wrap(
+                f"--allow-run {approved} approves another commit: the pull request is at {pr.head_sha[:7]}. "
+                f"{env.config.name} assesses this one first."
+            )
+        )
     return False
+
+
+def assess(args: argparse.Namespace, env: Environment, prepared: Prepared) -> None:
+    """The reviewer's read-only assessment of what running the code would do."""
+    s, cfg = env.style, env.config
+    env.out(s.progress(f"A deep review would run the code of @{prepared.pr.author}: {cfg.name} assesses it first..."))
+    persona = [
+        prompt._persona_section(prepared.persona_root, cfg, name)
+        for name in ("README.md", "principles.md", "methods/deep.md")
+    ]
+    progress = Progress(s, env.out, env.live, name=cfg.name)
+    try:
+        result = env.provider(args.provider)(
+            providers.Session(
+                run_dir=prepared.run_dir,
+                prompt=assessment.compose(persona, prepared.persona_sha, prepared.pr, cfg),
+                schema=assessment.SCHEMA,
+                writable=False,
+                effort="medium",
+                model=args.model,
+                name="assessment",
+                progress=progress,
+                provider_home=cfg.provider_home(args.provider),
+            )
+        )
+    finally:
+        env.out(s.progress(progress.finish()))
+    found = assessment.parse(result.output)
+    (prepared.run_dir / "assessment.json").write_text(json.dumps(found, indent=2) + "\n")
+    text = assessment.markdown(found, prepared.pr, cfg.name)
+    path = assessment.write(prepared.run_dir, text)
+    prepared.record.update(
+        stage="assessed", assessment=found["recommendation"], contributors=[result.contributor()]
+    )
+    runs.write_record(prepared.run_dir, prepared.record)
+    env.out("")
+    env.out(s.markdown(text))
+    env.out(s.label("Saved", str(path), "dim"))
+    target = f"{prepared.pr.slug}#{prepared.pr.number}"
+    env.err(
+        s.wrap(
+            f"Not run: {cfg.name} runs @{prepared.pr.author}'s code only once you approve it. If you do, "
+            "after reading the assessment: "
+            + s.command(f"rene review {target} --deep --allow-run {prepared.pr.head_sha[:12]}")
+        )
+    )
 
 
 @dataclass
@@ -492,8 +592,13 @@ def review(args: argparse.Namespace, env: Environment) -> int:
         env.err("Run it with --provider codex or --provider claude, or ask for another method.")
         return USAGE
     if method.mode == "deep" and not args.context_only and not may_run(prepared.pr, args, env):
+        # Another author's code: assess what running it would do, and stop.
+        assess(args, env, prepared)
         return RUN_NOT_ALLOWED
     args.mode, args.focus = method.mode, method.focus
+    checkouts = check_out_related(prepared, env) if method.mode == "ecosystem" else []
+    if method.mode == "deep":
+        install_environment(args, env, prepared)
     (prepared.run_dir / "prompt.md").write_text(
         prompt.compose(
             prepared.persona_root,
@@ -503,6 +608,7 @@ def review(args: argparse.Namespace, env: Environment) -> int:
             method.focus,
             env.config,
             stacked=bool(prepared.record.get("stack")),
+            related=[c.path for c in checkouts],
         )
     )
     if method.focus and not (prepared.run_dir / "context" / "focus.md").exists():
