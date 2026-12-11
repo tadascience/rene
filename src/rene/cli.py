@@ -1,5 +1,6 @@
 """The reviewer's command line.
 
+    rene setup [--write-persona DIR]
     rene queue [REPOSITORY]
     rene publish RUN
     rene auth
@@ -7,6 +8,9 @@
                 [--ignore-ci] [--allow-run] [--persona-ref REF]
                 [--provider codex] [--model MODEL]
                 (--context-only | --dry-run)
+
+`rene setup` checks, step by step, what a reviewer needs (tools,
+configuration, GitHub account, persona, token), and says what to do next.
 
 `rene queue` lists the open pull requests of a repository (by default,
 the one checked out in the current directory) in the order the reviewer
@@ -32,7 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rene import ci, context, critical, git, github, policies, prompt, providers, publish, queue, runs, stack
+from rene import ci, context, critical, git, github, policies, prompt, providers, publish, queue, runs, setup, stack
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -47,6 +51,7 @@ CI_BLOCKED = 3
 HEAD_MOVED = 4
 RUN_NOT_ALLOWED = 5
 NOT_PUBLISHED = 6
+NOT_READY = 7  # `rene setup`: a step is not done yet
 
 EFFORT = {"casual": "medium", "deep": "high", "ecosystem": "high"}
 
@@ -84,6 +89,9 @@ class Environment:
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="rene", description="An independent AI reviewer of pull requests.")
     commands = p.add_subparsers(dest="command", required=True)
+
+    st = commands.add_parser("setup", help="check what the reviewer needs, and say what to do next")
+    st.add_argument("--write-persona", metavar="DIR", type=Path, help="write a starter persona in DIR")
 
     q = commands.add_parser("queue", help="suggest which pull requests to review, in order")
     q.add_argument("repository", nargs="?", help="owner/repo (default: the repository of the current directory)")
@@ -483,8 +491,33 @@ def show_queue(args: argparse.Namespace, env: Environment) -> int:
     return OK
 
 
+def run_setup(args: argparse.Namespace, env: setup.SetupEnv | None = None) -> int:
+    """`rene setup`: works without a configuration, since it helps write one."""
+    env = env or setup.SetupEnv(ask=input if sys.stdin.isatty() else None, style=Style.detect())
+    if args.write_persona:
+        try:
+            cfg = load_config(env.config_path)
+        except ConfigError as error:
+            env.out(f"rene: {error}")
+            return USAGE
+        written = setup.write_persona(args.write_persona, cfg)
+        for path in written:
+            env.out(f"Wrote {path}")
+        if not written:
+            env.out(f"Nothing written: {args.write_persona / cfg.persona_dir} already has every file.")
+        env.out(f"Adapt them, then push them to {cfg.persona} ({cfg.persona_dir}/ on {cfg.persona_ref}).")
+        return OK
+    try:
+        return OK if setup.run(env) else NOT_READY
+    except (CommandError, ConfigError) as error:
+        env.out(f"rene: {error}")
+        return ERROR
+
+
 def main(argv: list[str], env: Environment | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.command == "setup":
+        return run_setup(args)
     try:
         env = env or Environment()
     except ConfigError as error:
