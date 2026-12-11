@@ -28,7 +28,7 @@ def pull_request(**changes):
         head_sha="c" * 40, head_ref="h", base_ref="dev", is_cross_repository=False,
         comments=[{"body": "Relates to acme/other#3"}],
         reviews=[
-            {"author": {"login": "rene-tada"}, "commit": {"oid": "b" * 40}, "submittedAt": "2026-12-10", "body": "Old findings."},
+            {"author": {"login": "rene-tada"}, "commit": {"oid": "b" * 40}, "submittedAt": "2026-12-10", "body": "## Review by René\n\nOld findings."},
             {"author": {"login": "someone"}, "body": "Looks fine, #9"},
         ],
     )  # fmt: skip

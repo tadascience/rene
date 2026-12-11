@@ -187,9 +187,13 @@ def read(ref: Ref, why: list[str], gh: github.GhRunner) -> Issue:
     return Issue(ref, why, raw.get("title", ""), state, is_pull_request, raw.get("html_url", ""), text)
 
 
+def own_reviews(pr: github.PullRequest, account: str) -> list[dict]:
+    return [r for r in pr.reviews if (r.get("author") or {}).get("login") == account]
+
+
 def previous_reviews(pr: github.PullRequest, account: str) -> str | None:
     """The reviewer's own earlier reviews of this pull request."""
-    mine = [r for r in pr.reviews if (r.get("author") or {}).get("login") == account]
+    mine = own_reviews(pr, account)
     if not mine:
         return None
     lines = [
@@ -243,7 +247,7 @@ def gather(
         files[ref.file] = issue.text
 
     if text := previous_reviews(pr, account):
-        gathered.previous_reviews = text.count("\n## ")
+        gathered.previous_reviews = len(own_reviews(pr, account))
         files["previous-reviews.md"] = text
 
     listed = []
