@@ -225,7 +225,10 @@ published on GitHub, and `review.md`, stay Markdown.
 
 A provider runs one review session. The reviewer, their persona and
 their reviews are the same whichever runs it: the header of every review
-names the provider and model that did. Each uses the subscription its
+names the provider and model that did, and the review is signed by the
+reviewer, naming the agents that ran it, for example
+"— René · Co-authored with Claude". The tool writes both from the run
+itself, never the model; `run.json` keeps them as `contributors`. Each uses the subscription its
 CLI is logged in with, and none of your own instructions, memories,
 plugins or MCP servers. Sessions never see the reviewer's token, nor
 `GH_TOKEN` or `GITHUB_TOKEN`.

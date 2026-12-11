@@ -189,6 +189,20 @@ class Header:
     ci: str
     ci_ignored: bool
     stack: str | None = None  # where the pull request stands in a stack
+    agents: tuple[str, ...] = ()  # the agents that ran the review, from the run itself
+
+
+def and_list(names: list[str] | tuple[str, ...]) -> str:
+    """'Claude', 'Claude and Codex', 'Claude, Codex and Mistral'."""
+    names = list(dict.fromkeys(names))
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def signature(name: str, agents: tuple[str, ...]) -> str:
+    """The reviewer signs; the agents that ran the review are named. Never
+    written by the model: the tool builds it from what actually ran."""
+    agents = tuple(a for a in agents if a)
+    return f"— {name}" + (f" · Co-authored with {and_list(agents)}" if agents else "")
 
 
 def _finding_markdown(number: int, f: Finding) -> str:
@@ -236,4 +250,5 @@ def render(review: Review, header: Header, config: Config) -> str:
     if review.not_checked:
         parts.append("### Not checked\n\n" + "\n".join(f"- {n}" for n in review.not_checked) + "\n")
 
+    parts.append(signature(config.name, header.agents) + "\n")
     return "\n".join(parts)

@@ -107,6 +107,7 @@ def test_run(tmp_path, monkeypatch):
     out = claude.run(session(run_dir=run_dir, progress=seen.append))
     assert out.output == {"ok": True}
     assert (out.provider, out.model, out.private) == ("Claude Code", "claude-y", ["me@example.org"])
+    assert out.contributor() == {"agent": "Claude", "provider": "Claude Code", "model": "claude-y"}
     assert seen == [Event("message", "Hello")]
     assert Path((tmp_path / "pwd").read_text().strip()).resolve() == run_dir.resolve()
     env = (tmp_path / "env").read_text()

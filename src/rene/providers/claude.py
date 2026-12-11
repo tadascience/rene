@@ -15,7 +15,7 @@ with no network, and no access to provider configurations or credentials.
 
 import json
 
-from rene.providers import Event, ProviderError, Result, Session, stream
+from rene.providers import AGENTS, Event, ProviderError, Result, Session, stream
 from rene.shell import english_env, run_text
 
 READ_TOOLS = ["Read", "Grep", "Glob"]
@@ -146,4 +146,5 @@ def run(session: Session) -> Result:
     used = list(result.get("modelUsage") or {})
     model = session.model or (used[0] if used else transcript.model)
     email = account_email()
-    return Result(output=output, provider="Claude Code", model=model, private=[email] if email else [])
+    private = [email] if email else []
+    return Result(output=output, provider="Claude Code", model=model, private=private, agent=AGENTS["claude"])
