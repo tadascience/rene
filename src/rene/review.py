@@ -6,9 +6,11 @@ that every review has the same header and layout
 (the persona's `review-format.md`).
 """
 
+import dataclasses
 import re
 from dataclasses import dataclass, field
 
+from rene import contributions as contributing
 from rene.config import Config
 
 KINDS = {
@@ -28,7 +30,10 @@ _FINDING_FIELDS = ["kind", "title", "location", "problem", "evidence", "confiden
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["summary", "findings", "requirements", "knowledge_proposals", "not_checked", "repository_policy"],
+    "required": [
+        "summary", "findings", "requirements", "contributions", "knowledge_proposals", "not_checked",
+        "repository_policy",
+    ],  # fmt: skip
     "properties": {
         "summary": {"type": "string"},
         # Whether the repository declines AI reviews. Not published.
@@ -72,6 +77,8 @@ SCHEMA = {
                 },
             },
         },
+        # Comments on issues, and new issues: checked by the tool, published separately.
+        "contributions": contributing.SCHEMA,
         "knowledge_proposals": {"type": "array", "items": {"type": "string"}},
         "not_checked": {"type": "array", "items": {"type": "string"}},
     },
@@ -110,6 +117,7 @@ class Review:
     summary: str
     findings: list[Finding] = field(default_factory=list)
     requirements: list[Requirement] = field(default_factory=list)
+    contributions: list[contributing.Contribution] = field(default_factory=list)
     knowledge_proposals: list[str] = field(default_factory=list)
     not_checked: list[str] = field(default_factory=list)
     forbids_ai_reviews: bool = True  # unknown counts as forbidden
@@ -157,6 +165,11 @@ def parse(data: object) -> Review:
             raise InvalidReview(f"requirement {i}: unknown status {raw['status']!r}")
         requirements.append(Requirement(raw["issue"].strip(), raw["status"], raw["note"].strip()))
 
+    try:
+        contributions = contributing.parse(data.get("contributions", []))
+    except contributing.Invalid as error:
+        raise InvalidReview(str(error)) from error
+
     policy = data.get("repository_policy")
     if not isinstance(policy, dict) or not isinstance(policy.get("forbids_ai_reviews"), bool):
         raise InvalidReview("repository_policy.forbids_ai_reviews must be true or false")
@@ -165,6 +178,7 @@ def parse(data: object) -> Review:
         summary=data["summary"].strip(),
         findings=findings,
         requirements=requirements,
+        contributions=contributions,
         knowledge_proposals=_strings(data.get("knowledge_proposals", []), "knowledge_proposals"),
         not_checked=_strings(data.get("not_checked", []), "not_checked"),
         forbids_ai_reviews=policy["forbids_ai_reviews"],
@@ -191,6 +205,10 @@ def relativize(review: Review, run_dir: str) -> Review:
             Finding(**{name: clean(getattr(f, name)) for name in _FINDING_FIELDS}) for f in review.findings
         ],
         requirements=[Requirement(r.issue, r.status, clean(r.note)) for r in review.requirements],
+        contributions=[
+            dataclasses.replace(c, body=clean(c.body), title=clean(c.title), reason=clean(c.reason))
+            for c in review.contributions
+        ],
         knowledge_proposals=[clean(p) for p in review.knowledge_proposals],
         not_checked=[clean(n) for n in review.not_checked],
         forbids_ai_reviews=review.forbids_ai_reviews,
