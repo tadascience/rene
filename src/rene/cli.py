@@ -2,6 +2,7 @@
 
     rene setup [--write-persona DIR]
     rene queue [REPOSITORY]
+    rene log [--since YYYY-MM-DD] [--repository OWNER/REPO] [--all] [--json]
     rene publish RUN
     rene auth
     rene review [TARGET] [--deep | --ecosystem] [--focus TEXT]
@@ -34,11 +35,12 @@ import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from rene import ci, context, critical, git, github, issues, policies, prompt, providers, publish, queue, runs, setup, stack
 from rene import contributions as contributing
+from rene import log as runlog
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -115,6 +117,14 @@ def parser() -> argparse.ArgumentParser:
         help="also post these suggested contributions to issues (numbers as listed); "
         "without it, a terminal asks for each",
     )
+
+    log = commands.add_parser("log", help="what the reviewer did: reviews, outcomes, links")
+    log.add_argument(
+        "--since", type=date.fromisoformat, metavar="YYYY-MM-DD", help="runs started on or after this day (UTC)"
+    )
+    log.add_argument("--repository", metavar="OWNER/REPO", help="only this repository")
+    log.add_argument("--all", action="store_true", help="also runs that only prepared the context")
+    log.add_argument("--json", action="store_true", help="as JSON, for other tools (versioned format)")
 
     commands.add_parser("auth", help="check the reviewer's GitHub token")
 
@@ -600,6 +610,17 @@ def choose(
     return chosen
 
 
+def show_log(args: argparse.Namespace, env: Environment) -> int:
+    keep = runlog.Filter(since=args.since, repository=args.repository, everything=args.all)
+    items = runlog.entries(env.layout.root / "runs", keep)
+    if args.json:
+        env.out(runlog.as_json(items).rstrip("\n"))
+    else:
+        for line in runlog.as_text(items, env.style):
+            env.out(line)
+    return OK
+
+
 def show_auth(env: Environment) -> int:
     try:
         gh = env.reviewer_gh()
@@ -676,6 +697,8 @@ def main(argv: list[str], env: Environment | None = None) -> int:
     try:
         if args.command == "review":
             return review(args, env)
+        if args.command == "log":
+            return show_log(args, env)
         if args.command == "queue":
             return show_queue(args, env)
         if args.command == "publish":
