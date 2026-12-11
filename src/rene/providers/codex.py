@@ -16,7 +16,7 @@ import os
 import re
 from pathlib import Path
 
-from rene.providers import Event, ProviderError, Result, Session, stream
+from rene.providers import AGENTS, Event, ProviderError, Result, Session, stream
 from rene.shell import english_env
 
 DEFAULT_MODEL = "gpt-6.2-sol"
@@ -83,7 +83,8 @@ def run(session: Session) -> Result:
         output = json.loads(last_message.read_text())
     except (OSError, json.JSONDecodeError) as error:
         raise ProviderError(f"Codex returned no valid JSON; see {last_message}") from error
-    return Result(output=output, provider="Codex", model=session.model or DEFAULT_MODEL)
+    model = session.model or DEFAULT_MODEL
+    return Result(output=output, provider="Codex", model=model, agent=AGENTS["codex"])
 
 
 _SHELL_WRAPPER = re.compile(r"""^/bin/(?:ba|z)?sh -lc (['"])(.*)\1$""", re.DOTALL)

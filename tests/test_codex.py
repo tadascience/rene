@@ -78,6 +78,6 @@ def test_run_streams_progress(tmp_path, monkeypatch):
     monkeypatch.setattr(codex, "ensure_home", lambda home: home)
     seen = []
     result = codex.run(session(run_dir=tmp_path / "run", progress=seen.append))
-    assert result.output == {"ok": True}
+    assert result.output == {"ok": True} and result.agent == "Codex"
     assert seen == [Event("message", "Hello"), Event("command", "ls")]
     assert (tmp_path / "run" / "provider" / "review" / "events.jsonl").read_text().count("\n") == 2

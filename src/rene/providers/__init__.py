@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 NAMES = ("codex", "claude", "vibe")
+# The agent each provider runs, as reviews name it: "Co-authored with Claude".
+AGENTS = {"codex": "Codex", "claude": "Claude", "vibe": "Mistral"}
 TIMEOUT_SECONDS = 60 * 60
 # Credentials a session must never see.
 HIDDEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN", "RENE_GH_TOKEN")
@@ -57,6 +59,11 @@ class Result:
     # Strings the provider knows to be private (for example the email of the
     # account it is logged in with): a review that contains one is not published.
     private: list[str] = field(default_factory=list)
+    agent: str | None = None  # the agent that ran the session (AGENTS), for the signature
+
+    def contributor(self) -> dict:
+        """Who contributed to the review, as run records keep it."""
+        return {"agent": self.agent, "provider": self.provider, "model": self.model}
 
 
 # Runs a session; raises ProviderError on failure.

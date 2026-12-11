@@ -149,9 +149,9 @@ class FakeProvider:
         def run(session: providers.Session) -> providers.Result:
             if session.name == "triage":
                 self.triages.append(session)
-                return providers.Result(output=self.triage, provider="Fake", model="fake-1")
+                return providers.Result(output=self.triage, provider="Fake", model="fake-1", agent="Fakey")
             self.sessions.append(session)
-            return providers.Result(output=self.output, provider="Fake", model="fake-1")
+            return providers.Result(output=self.output, provider="Fake", model="fake-1", agent="Fakey")
 
         return run
 
@@ -174,12 +174,14 @@ def test_dry_run_shows_the_review_without_publishing(remotes, tmp_path):
     assert "## Review by René" in markdown
     assert f"[`{remotes['head'][:7]}`]" in markdown
     assert "Fake, fake-1" in markdown
+    assert markdown.rstrip().endswith("— René ⬢ Co-authored with Fakey")
     assert "### Non-blocking" in markdown and "### Blocking" not in markdown
     assert "(`src/a.c:1`)" in markdown  # relative to the repository
     assert any(m.startswith("Review by René") for m in messages)  # shown as text, not Markdown
 
     record = json.loads((run / "run.json").read_text())
     assert record["stage"] == "reviewed" and record["findings"] == 1
+    assert record["contributors"] == [{"agent": "Fakey", "provider": "Fake", "model": "fake-1"}]
     assert record["privacy_problems"] == [] and record["head_moved_to"] is None
     # Nothing was published: gh was only read.
     assert all(args[0] in {"pr", "api"} and "POST" not in args for args, _ in gh.calls)

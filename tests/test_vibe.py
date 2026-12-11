@@ -92,7 +92,7 @@ def test_run(tmp_path, monkeypatch):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     result = vibe.run(session(run_dir=run_dir, home=tmp_path / "home"))
-    assert result.output == {"ok": True} and result.provider == "Mistral Vibe"
+    assert result.output == {"ok": True} and result.provider == "Mistral Vibe" and result.agent == "Mistral"
     env = (tmp_path / "env").read_text()
     assert f"VIBE_HOME={tmp_path / 'home'}" in env and "GH_TOKEN" not in env
     assert "JSON Schema" in (run_dir / "provider" / "review" / "prompt.md").read_text()

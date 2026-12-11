@@ -22,7 +22,7 @@ import os
 import re
 from pathlib import Path
 
-from rene.providers import Event, ProviderError, Result, Session, stream
+from rene.providers import AGENTS, Event, ProviderError, Result, Session, stream
 from rene.shell import english_env
 
 TOOLS = ["read_file", "grep"]
@@ -193,4 +193,5 @@ def run(session: Session) -> Result:
         (work / "last-message.txt").write_text(transcript.last)
         raise ProviderError(f"Mistral Vibe's answer is not JSON; see {work / 'last-message.txt'}") from error
     (work / "last-message.json").write_text(json.dumps(output, indent=2) + "\n")
-    return Result(output=output, provider="Mistral Vibe", model=session.model or used_model(export))
+    model = session.model or used_model(export)
+    return Result(output=output, provider="Mistral Vibe", model=model, agent=AGENTS["vibe"])
