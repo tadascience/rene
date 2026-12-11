@@ -142,7 +142,8 @@ def publish(
     check_repository(repository, gh)
 
     body = (run_dir / "review.md").read_text()
-    problems = review.privacy_problems(body, config.forbidden, workspace)
+    forbidden = config.forbidden + tuple(record.get("private_patterns", []))
+    problems = review.privacy_problems(body, forbidden, workspace)
     if problems:
         raise Refused(f"the review contains {', '.join(problems)}")
 

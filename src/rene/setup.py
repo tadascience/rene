@@ -5,17 +5,19 @@ that is not done says exactly what to do. Run it again after each step:
 it is safe to repeat, and changes nothing but the configuration file,
 and only when there is none and you answer its questions.
 
-1. Tools: git, gh (logged in), codex (logged in).
+1. Tools: git, gh (logged in).
 2. Configuration: `rene.toml`, written from a few questions if missing.
-3. The reviewer's GitHub account: it exists, is a user, and is not you.
-4. The persona repository: public, with the files a review reads.
-5. The reviewer's token: theirs, `public_repo` only, no push access.
+3. Provider: the CLI that runs sessions (codex, claude or vibe), logged in.
+4. The reviewer's GitHub account: it exists, is a user, and is not you.
+5. The persona repository: public, with the files a review reads.
+6. The reviewer's token: theirs, `public_repo` only, no push access.
 
 `rene setup --write-persona DIR` writes a starter persona to adapt and
 push as the persona repository.
 """
 
 import json
+import os
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -25,7 +27,7 @@ from rene import config as configuration
 from rene import github, publish
 from rene.config import Config, ConfigError
 from rene.prompt import MODES
-from rene.shell import CommandError
+from rene.shell import CommandError, run_text
 from rene.terminal import Style
 
 TEMPLATE = Path(__file__).parent / "persona_template"
@@ -48,6 +50,9 @@ class SetupEnv:
     which: Callable[[str], str | None] = shutil.which
     config_path: Path = field(default_factory=lambda: configuration.default_path())
     codex_login: Path = field(default_factory=lambda: Path.home() / ".codex" / "auth.json")
+    vibe_login: Path = field(default_factory=lambda: Path.home() / ".vibe" / ".env")
+    run: Callable[[list[str]], str] = run_text
+    environ: dict[str, str] = field(default_factory=lambda: dict(os.environ))
     ask: Callable[[str], str] | None = None  # None: not interactive, ask nothing
     reviewer_gh: Callable[[Config], github.GhRunner] = lambda cfg: publish.gh_as_reviewer(publish.read_token(cfg))
     style: Style = field(default_factory=Style)
@@ -59,31 +64,53 @@ class SetupEnv:
 
 def check_tools(env: SetupEnv) -> tuple[Step, str | None]:
     """The tools, and the login of the person running setup."""
-    missing = [tool for tool in ("git", "gh", "codex") if not env.which(tool)]
+    missing = [tool for tool in ("git", "gh") if not env.which(tool)]
     if missing:
         return Step(
             "Tools",
             False,
             f"missing: {', '.join(missing)}",
-            [
-                "Install them:",
-                "  git: https://git-scm.com",
-                "  gh, the GitHub CLI: https://cli.github.com",
-                "  codex, the Codex CLI: https://github.com/openai/codex",
-            ],
+            ["Install them:", "  git: https://git-scm.com", "  gh, the GitHub CLI: https://cli.github.com"],
         ), None
     try:
         you = json.loads(env.gh(["api", "user"], None))["login"]
     except (CommandError, KeyError, json.JSONDecodeError):
         return Step("Tools", False, "gh is not logged in", ["Log in to GitHub, as yourself: gh auth login"]), None
-    if not env.codex_login.exists():
-        return Step(
-            "Tools",
-            False,
-            "codex is not logged in",
-            ["Log in to Codex: codex login", "Reviews use your Codex subscription, not the reviewer's account."],
-        ), you
-    return Step("Tools", True, f"git, gh (logged in as {you}), codex (logged in)"), you
+    return Step("Tools", True, f"git, gh (logged in as {you})"), you
+
+
+PROVIDERS = {
+    "codex": ("Codex", "https://github.com/openai/codex", "codex login"),
+    "claude": ("Claude Code", "https://claude.com/claude-code", "claude auth login"),
+    "vibe": ("Mistral Vibe", "https://github.com/mistralai/mistral-vibe", "vibe (it asks you to sign in)"),
+}
+
+
+def check_provider(env: SetupEnv, cfg: Config) -> Step:
+    """The CLI that runs review sessions, logged in with your own subscription."""
+    label, url, login = PROVIDERS[cfg.provider]
+    title = f"Provider {cfg.provider}"
+    if not env.which(cfg.provider):
+        return Step(title, False, f"{label} is not installed", [
+            f"Install {label}: {url}",
+            "Or choose another provider in rene.toml ([provider] name: codex, claude or vibe).",
+        ])
+    log_in = [f"Log in to {label}, with your own subscription: {login}"]
+    if cfg.provider == "codex" and not env.codex_login.exists():
+        return Step(title, False, "Codex is not logged in", log_in)
+    if cfg.provider == "claude":
+        try:
+            logged_in = json.loads(env.run(["claude", "auth", "status", "--json"])).get("loggedIn")
+        except (CommandError, json.JSONDecodeError, AttributeError):
+            logged_in = False
+        if not logged_in:
+            return Step(title, False, "Claude Code is not logged in", log_in)
+    detail = f"{label}, logged in"
+    if cfg.provider == "vibe":
+        if not (env.environ.get("MISTRAL_API_KEY") or env.vibe_login.exists()):
+            detail = f"{label} (its sign-in, if kept in the system keyring, is not checked)"
+        detail += "; it has no sandbox, so deep reviews need codex or claude"
+    return Step(title, True, detail)
 
 
 # 2. Configuration.
@@ -93,6 +120,7 @@ QUESTIONS = [
     ("organisation", "Who the reviewer works for (your organisation)", None),
     ("account", "The reviewer's own GitHub account (to create, if it does not exist yet)", None),
     ("persona", "The public repository for their persona, as owner/repo", None),
+    ("provider", "Who runs review sessions: codex, claude or vibe", None),
 ]
 
 
@@ -103,11 +131,15 @@ def write_config(env: SetupEnv, you: str | None) -> Path:
     for key, question, default in QUESTIONS:
         if key == "account" and answers.get("name"):
             default = f"{answers['name'].lower()}-bot"
+        if key == "provider":
+            default = next((name for name in PROVIDERS if env.which(name)), "codex")
         if key == "persona" and answers.get("organisation"):
             default = f"{answers['organisation'].lower().replace(' ', '-')}/{answers['name'].lower()}"
         while True:
             suggestion = f" [{default}]" if default else ""
             answer = env.ask(f"{question}{suggestion}: ").strip() or (default or "")
+            if key == "provider" and answer not in PROVIDERS:
+                continue
             if answer:
                 answers[key] = answer
                 break
@@ -122,6 +154,9 @@ def write_config(env: SetupEnv, you: str | None) -> Path:
         'persona_ref = "main"\n'
         f'persona_dir = "{answers["name"].lower()}"\n'
         'knowledge_dir = ""\n\n'
+        "[provider]\n"
+        f'name = "{answers["provider"]}"\n'
+        'model = ""  # the provider\'s default\n\n'
         "[publication]\n"
         f'keychain_service = "rene.{answers["account"]}.github-token"\n\n'
         "[deep]\n"
@@ -274,10 +309,11 @@ def run(env: SetupEnv) -> bool:
     tools, you = check_tools(env)
     steps.append(tools)
     cfg = None
-    if tools.done or you:
+    if tools.done:
         step, cfg = check_config(env, you)
         steps.append(step)
     if cfg:
+        steps.append(check_provider(env, cfg))
         steps.append(check_account(env, cfg, you))
         steps.append(check_persona(env, cfg))
         steps.append(check_token(env, cfg) if steps[-2].done else Step("Reviewer's token", False, "after the account"))

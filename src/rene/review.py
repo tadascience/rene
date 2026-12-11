@@ -160,7 +160,7 @@ _PRIVATE = {
     "GitHub token": re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})"),
     "API key": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
     "local home path": re.compile(r"/(Users|home)/[\w.-]+"),
-    "provider configuration": re.compile(r"\.codex/|\.config/rene"),
+    "provider configuration": re.compile(r"\.(codex|claude|vibe)/|\.config/rene"),
 }
 
 

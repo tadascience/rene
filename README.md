@@ -24,19 +24,21 @@ rene setup
 `rene setup` is a checklist. It checks each step and, for the first one
 not done yet, says exactly what to do; run it again after each step:
 
-1. **Tools**: `git`, `gh` logged in as you, `codex` logged in (reviews
-   use your Codex subscription).
+1. **Tools**: `git`, and `gh` logged in as you.
 2. **Configuration**: if there is none, a few questions (name,
-   organisation, account, persona repository, trusted authors) write
-   `rene.toml`.
-3. **The reviewer's GitHub account**: their own user account, not
+   organisation, account, persona repository, provider, trusted authors)
+   write `rene.toml`.
+3. **The provider**: the CLI that runs review sessions, `codex`,
+   `claude` or `vibe`, installed and logged in with your own
+   subscription (see [Providers](#providers)).
+4. **The reviewer's GitHub account**: their own user account, not
    yours, with its own email (for example a group address), two-factor
    authentication, a profile that says it is an AI reviewer and who
    maintains it, and no write access anywhere.
-4. **The persona repository**: public, with the reviewer's files.
+5. **The persona repository**: public, with the reviewer's files.
    `rene setup --write-persona DIR` writes a starter persona to adapt
    and push.
-5. **The reviewer's token**: a classic token of the reviewer's account,
+6. **The reviewer's token**: a classic token of the reviewer's account,
    with only the `public_repo` scope, stored in the Keychain; `rene
    setup` gives the link to create it and the command to store it.
 
@@ -66,9 +68,14 @@ trusted_authors = ["romainfrancois"]   # whose code deep reviews run without ask
 [privacy]
 forbidden = ['acme/private-repo\b']    # never in a published review
 
+[provider]
+name = "codex"                         # codex, claude or vibe
+model = ""                             # "" for the provider's default
+
 [paths]
 workspace = "~/.local/share/rene"      # mirrors and runs
 codex_home = "~/.config/rene/codex"
+vibe_home = "~/.config/rene/vibe"
 ```
 
 The persona directory holds `README.md`, `principles.md`,
@@ -126,7 +133,7 @@ type `rene` alone, link it from a directory on your `PATH`, for example
 | `--ignore-ci` | Review even if CI is failing or pending (recorded in the run) |
 | `--persona-ref REF` | Branch of the persona repository to use, for trying a change to a method |
 | `--allow-run` | Let a deep review build and run code from an author not in `trusted_authors`. Read the changes to build scripts, tasks and tests first |
-| `--provider NAME` | Who runs the session. Default and only one so far: `codex` |
+| `--provider NAME` | Who runs the session: `codex`, `claude` or `vibe`. Default: `rene.toml`'s |
 | `--model MODEL` | Model to use. Default: the provider's default |
 | `--context-only` | Prepare the session's workspace, without starting it |
 | `--dry-run` | Run the review and show it, without publishing it |
@@ -179,7 +186,7 @@ security add-generic-password -a ACCOUNT -s KEYCHAIN_SERVICE -w
 ```
 
 It is read only at publication and never passed to a review session;
-Codex's sandbox cannot read the Keychain. The tool uses it for nothing
+no provider's sandbox is given access to the Keychain. The tool uses it for nothing
 but reading who the reviewer is and posting reviews: any other `gh`
 call with it is refused. Give the reviewer's account no write access to
 any repository, so that GitHub itself refuses a push; `rene auth`
@@ -216,18 +223,41 @@ published on GitHub, and `review.md`, stay Markdown.
 
 ## Providers
 
-Codex (`src/rene/providers/codex.py`) runs with the existing Codex
-subscription, but with the reviewer's own Codex home (`codex_home`, or
-`RENE_CODEX_HOME`), created on first use with a link to the login.
-Your Codex configuration and global instructions are not loaded. The
-session is not saved, has no web search, apps, plugins or memories, and
-runs in Codex's sandbox without network: read-only, or writable in the
-run directory for deep reviews.
+A provider runs one review session. The reviewer, their persona and
+their reviews are the same whichever runs it: the header of every review
+names the provider and model that did. Each uses the subscription its
+CLI is logged in with, and none of your own instructions, memories,
+plugins or MCP servers. Sessions never see the reviewer's token, nor
+`GH_TOKEN` or `GITHUB_TOKEN`.
 
-Codex's read-only sandbox still lets the session read files elsewhere
-on the machine. The instructions forbid it, and the tool checks every
-review for private paths, tokens and the configured `forbidden`
-patterns before it may be published.
+| | Codex | Claude Code | Mistral Vibe |
+| --- | --- | --- | --- |
+| `--provider` | `codex` | `claude` | `vibe` |
+| Login | `codex login` | `claude auth login` | `MISTRAL_API_KEY`, `~/.vibe/.env` or the keyring |
+| Isolation | own Codex home (`codex_home`), `--ignore-user-config` | `--safe-mode`, `--restricted` | own Vibe home (`vibe_home`), no project instructions |
+| Read-only reviews | read-only sandbox | Read, Grep and Glob, in the run directory | `read_file` and `grep`, in the run directory |
+| Deep reviews | sandbox writable in the run directory, no network | sandboxed commands: writable in the run directory, no network, provider and credential directories unreadable | not supported: Vibe has no sandbox |
+| Answer | `--output-schema` | `--json-schema` | schema in the prompt; JSON read from the last message |
+
+All three: the session is not saved, and has no web access.
+
+- **Codex** (`providers/codex.py`): the reviewer's Codex home
+  (`codex_home`, or `RENE_CODEX_HOME`) is created on first use with a
+  link to your login. Its read-only sandbox still lets the session read
+  files elsewhere on the machine.
+- **Claude Code** (`providers/claude.py`): `ANTHROPIC_API_KEY` is not
+  passed on, so a review never switches to per-token billing unnoticed.
+  Claude Code tells the model the email of the account it is logged in
+  with: a review that contains it is not published.
+- **Mistral Vibe** (`providers/vibe.py`): the reviewer's Vibe home
+  (`vibe_home`, or `RENE_VIBE_HOME`) holds a configuration written by
+  `rene`, and a link to `~/.vibe/.env` if you have one. The reviewed
+  repository's own `.vibe/` is not loaded: its directory is not
+  trusted.
+
+Whatever the provider, the instructions forbid reading outside the run
+directory, and the tool checks every review for private paths, tokens
+and the configured `forbidden` patterns before it may be published.
 
 ## What a run contains
 

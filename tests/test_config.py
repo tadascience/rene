@@ -51,3 +51,13 @@ def test_cli_without_configuration(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("RENE_CONFIG", str(tmp_path / "missing.toml"))
     assert cli.main(["queue", "acme/widget"]) == cli.USAGE
     assert "No configuration" in capsys.readouterr().err
+
+
+def test_provider():
+    cfg = config.parse(TEST_CONFIG)
+    assert (cfg.provider, cfg.model) == ("codex", None)
+    assert cfg.provider_home("codex") == cfg.codex_home and cfg.provider_home("claude") is None
+    cfg = config.parse(TEST_CONFIG + '[provider]\nname = "vibe"\nmodel = "mistral-medium-3.5"\n')
+    assert (cfg.provider, cfg.model) == ("vibe", "mistral-medium-3.5")
+    with pytest.raises(config.ConfigError, match="codex, claude, vibe"):
+        config.parse(TEST_CONFIG + '[provider]\nname = "gemini"\n')
