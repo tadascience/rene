@@ -28,6 +28,10 @@ or else `~/.config/rene/rene.toml`.
     name = "codex"                      # who runs sessions: codex, claude or vibe
     model = ""                          # "" for the provider's default
 
+    [related]
+    # Repositories whose issues a review of another should see (titles only).
+    "jupyter-xeus/xeus-r" = ["tadascience/tada.shi"]
+
     [paths]
     workspace = "~/.local/share/rene"   # mirrors and runs
     codex_home = "~/.config/rene/codex" # the reviewer's own Codex home
@@ -70,6 +74,13 @@ class Config:
     vibe_home: Path = field(default_factory=lambda: Path.home() / ".config" / "rene" / "vibe")
     provider: str = "codex"
     model: str | None = None
+    related: dict[str, tuple[str, ...]] = field(default_factory=dict)  # repository -> related repositories
+
+    def related_to(self, repository: str) -> tuple[str, ...]:
+        for key, value in self.related.items():
+            if key.lower() == repository.lower():
+                return value
+        return ()
 
     def provider_home(self, provider: str) -> Path | None:
         """The reviewer's own configuration directory for a provider, if it has one."""
@@ -119,6 +130,11 @@ def parse(text: str) -> Config:
     provider = data.get("provider", {})
     if provider.get("name", "codex") not in PROVIDERS:
         raise ConfigError(f"rene.toml: [provider] name must be one of {', '.join(PROVIDERS)}")
+    related = data.get("related", {})
+    for key, value in related.items():
+        slugs = [key] + (value if isinstance(value, list) else [None])
+        if not all(isinstance(s, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", s) for s in slugs):
+            raise ConfigError(f"rene.toml: [related] {key!r} must be a list of owner/repo")
     paths = data.get("paths", {})
     defaults = Config("", "", "", "a/b")
     return Config(
@@ -137,6 +153,7 @@ def parse(text: str) -> Config:
         vibe_home=_path(paths["vibe_home"]) if "vibe_home" in paths else defaults.vibe_home,
         provider=provider.get("name", "codex"),
         model=provider.get("model") or None,
+        related={key: tuple(value) for key, value in related.items()},
     )
 
 

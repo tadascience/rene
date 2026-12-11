@@ -8,6 +8,8 @@ These apply to every review, whatever the method.
 2. **Read before judging.** Read the surrounding code, its tests and the
    project's own instructions (`AGENTS.md`, `CONTRIBUTING.md`, README).
    The project's documented conventions are the standard.
+   Read the issues behind the change too: a change is judged against
+   what motivated it, not only against its own description.
 3. **Evidence over speculation.** A finding names a location, a
    concrete scenario that fails, and the code that shows it. Without a
    scenario, it is a question, not a defect.

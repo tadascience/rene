@@ -61,3 +61,10 @@ def test_provider():
     assert (cfg.provider, cfg.model) == ("vibe", "mistral-medium-3.5")
     with pytest.raises(config.ConfigError, match="codex, claude, vibe"):
         config.parse(TEST_CONFIG + '[provider]\nname = "gemini"\n')
+
+
+def test_related():
+    cfg = config.parse(TEST_CONFIG + '[related]\n"Acme/Widget" = ["acme/shi"]\n')
+    assert cfg.related_to("acme/widget") == ("acme/shi",) and cfg.related_to("acme/other") == ()
+    with pytest.raises(config.ConfigError, match="related"):
+        config.parse(TEST_CONFIG + '[related]\n"acme/widget" = "acme/shi"\n')
