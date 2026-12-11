@@ -138,7 +138,7 @@ type `rene` alone, link it from a directory on your `PATH`, for example
 | `--focus TEXT` | What the review should look at first |
 | `--ignore-ci` | Review even if CI is failing or pending (recorded in the run) |
 | `--persona-ref REF` | Branch of the persona repository to use, for trying a change to a method |
-| `--allow-run` | Let a deep review build and run code from an author not in `trusted_authors`, after reading the reviewer's assessment (see Deep reviews) |
+| `--allow-run COMMIT` | Let a deep review install, build and run the code of an author not in `trusted_authors`, at the commit assessed (see Deep reviews) |
 | `--provider NAME` | Who runs the session: `codex`, `claude` or `vibe`. Default: `rene.toml`'s |
 | `--model MODEL` | Model to use. Default: the provider's default |
 | `--context-only` | Prepare the session's workspace, without starting it |
@@ -202,7 +202,7 @@ fails if it could push anywhere.
 Exit status: 0 done, 1 error, 2 usage, 3 CI failing or pending, 4 the
 pull request's head moved while preparing, 5 a deep review would run
 another author's code: the reviewer assessed it, and it needs
-`--allow-run`, 6 not published, 7 `rene setup`: a step
+`--allow-run COMMIT`, 6 not published, 7 `rene setup`: a step
 is not done yet.
 
 ### Deep reviews
@@ -211,20 +211,31 @@ A deep review builds the reviewed commit and runs its tests, in the
 run's own worktree: it runs whatever the pull request's author wrote.
 For an author not in `trusted_authors`, `rene review --deep` (or a
 review for which the reviewer chooses deep) first runs a read-only
-session in which the reviewer assesses what building and testing would
-execute, where it is defined and whether this pull request changes it,
-what reaches the network or outside the worktree, and anything
-suspicious, with a recommendation (`run`, `run with care`, `do not
-run`) and what it could not check. It prints the assessment
-(`assessment.md` in the run), and stops with exit status 5. Read it;
-to approve running the code, run again with `--allow-run`.
+session in which the reviewer assesses what installing the environment,
+building and testing would execute, where it is defined and whether
+this pull request changes it, what reaches the network or outside the
+worktree, and anything suspicious, with a recommendation (`run`, `run
+with care`, `do not run`) and what it could not check. It prints the
+assessment (`assessment.md` in the run), with the changed files that
+installing, building or testing execute or read, listed from the diff
+rather than by the model, and stops with exit status 5.
+
+The assessment is advice, from reading code its author may have
+written to mislead a reviewer: read those files too. To approve, run
+again with `--allow-run COMMIT`, the commit assessed, which `rene`
+prints. If the pull request has moved since, `rene` assesses the new
+commit instead of running it.
 
 The session has no network. Once running the code is allowed, if the
 reviewed commit declares a pixi environment (`pixi.toml`, or
 `pyproject.toml` with `[tool.pixi]`, and `pixi.lock`), `rene` installs
-it first in the worktree with `pixi install --frozen`, with the network
-and without the reviewer's tokens (output in `environment.log`), and
-tells the session to use it with `pixi run --frozen`.
+it first in the worktree with `pixi install --frozen` (output in
+`environment.log`), and tells the session to use it with `pixi run
+--frozen`. The installation runs outside any sandbox, with the network
+and the user's home directory, since it downloads packages: it may run
+code from the pull request (build backends of source packages). It gets
+only the environment variables installing needs (`PATH`, `HOME`, locale,
+proxies, pixi's cache), never tokens or keys.
 `context/environment.md` says what was installed, or why not.
 
 ### Stacks
@@ -264,8 +275,10 @@ the change, whether it is met, partly met, not met or unclear.
 An ecosystem review asks how a change affects the projects that use
 what it touches. Before an ecosystem session, `rene` checks out, under
 `related/<owner>-<repo>/`, the public repositories `[related]` relates
-to the reviewed one, then those of the issues it read (at most 6), at
-the head of their default branch, from mirrors in the workspace. The
+to the reviewed one, then those of the issues it read whose owner is
+the reviewed repository's or a related one's (at most 6), at the head
+of their default branch (only that commit), from mirrors in the
+workspace. The
 session reads them and cites their code with the commit; the output
 shows them (`Related:`), and `run.json` records them
 (`related_checkouts`).

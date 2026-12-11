@@ -6,7 +6,7 @@
     rene publish RUN
     rene auth
     rene review [TARGET] [--deep | --ecosystem] [--focus TEXT]
-                [--ignore-ci] [--allow-run] [--persona-ref REF]
+                [--ignore-ci] [--allow-run COMMIT] [--persona-ref REF]
                 [--provider codex|claude|vibe] [--model MODEL]
                 (--context-only | --dry-run)
 
@@ -142,8 +142,9 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--ignore-ci", action="store_true", help="review even if CI is failing or pending")
     review.add_argument(
         "--allow-run",
-        action="store_true",
-        help="let a deep review run code from an author who is not trusted in rene.toml",
+        metavar="COMMIT",
+        help="let a deep review run the code of an author not trusted in rene.toml, "
+        "at this commit (the one assessed, at least 7 characters)",
     )
     review.add_argument("--persona-ref", help="branch of the persona repository to use (default: rene.toml's)")
     review.add_argument(
@@ -356,8 +357,21 @@ def install_environment(args: argparse.Namespace, env: Environment, prepared: Pr
 
 
 def may_run(pr: github.PullRequest, args: argparse.Namespace, env: Environment) -> bool:
-    """Deep reviews run code: trusted authors' (rene.toml), or with --allow-run."""
-    return pr.author in env.config.trusted_authors or args.allow_run
+    """Deep reviews run code: trusted authors' (rene.toml), or that of the
+    commit approved with --allow-run, the one assessed."""
+    if pr.author in env.config.trusted_authors:
+        return True
+    approved = (args.allow_run or "").lower()
+    if len(approved) >= 7 and pr.head_sha.startswith(approved):
+        return True
+    if approved:
+        env.err(
+            env.style.wrap(
+                f"--allow-run {approved} approves another commit: the pull request is at {pr.head_sha[:7]}. "
+                f"{env.config.name} assesses this one first."
+            )
+        )
+    return False
 
 
 def assess(args: argparse.Namespace, env: Environment, prepared: Prepared) -> None:
@@ -400,7 +414,8 @@ def assess(args: argparse.Namespace, env: Environment, prepared: Prepared) -> No
     env.err(
         s.wrap(
             f"Not run: {cfg.name} runs @{prepared.pr.author}'s code only once you approve it. If you do, "
-            f"after reading the assessment: {s.command(f'rene review {target} --deep --allow-run')}"
+            "after reading the assessment: "
+            + s.command(f"rene review {target} --deep --allow-run {prepared.pr.head_sha[:12]}")
         )
     )
 

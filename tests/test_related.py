@@ -15,10 +15,13 @@ def source_repository(path, text):
 
 
 def test_candidates():
-    assert related.candidates("acme/widget", ("acme/shi", "acme/hera"), ["acme/hera#2", "acme/widget#1", "acme/x#3"]) == [
+    issues_read = ["Acme/Hera#2", "acme/widget#1", "acme/x#3", "stranger/huge#1", "friend/y#4"]
+    assert related.candidates("acme/widget", ("acme/shi", "acme/hera", "friend/z"), issues_read) == [
         "acme/shi",
         "acme/hera",
+        "friend/z",
         "acme/x",
+        "friend/y",
     ]
 
 

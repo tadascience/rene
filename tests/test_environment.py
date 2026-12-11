@@ -23,6 +23,8 @@ def test_declared(tmp_path):
 def test_install(tmp_path, monkeypatch):
     monkeypatch.setenv("GH_TOKEN", "secret")
     monkeypatch.setenv("CONDA_PREFIX", "/somewhere")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
+    monkeypatch.setenv("LC_ALL", "C")
     worktree = project(tmp_path, ("pixi.toml", ""), ("pixi.lock", ""))
     seen = {}
 
@@ -33,7 +35,9 @@ def test_install(tmp_path, monkeypatch):
 
     found = environment.install(worktree, tmp_path, runner=runner, which=lambda _: "/bin/pixi")
     assert found.ok and seen["cwd"] == worktree
-    assert "GH_TOKEN" not in seen["env"] and "CONDA_PREFIX" not in seen["env"]
+    passed = seen["env"]
+    assert not {"GH_TOKEN", "CONDA_PREFIX", "ANTHROPIC_API_KEY"} & set(passed)
+    assert passed["LANGUAGE"] == "en" and passed["LC_ALL"] == "C" and "PATH" in passed
     assert (tmp_path / environment.LOG).read_text() == "installed\n"
     assert "`pixi run --frozen <task>`" in environment.markdown(found)
 

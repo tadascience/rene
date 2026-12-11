@@ -225,7 +225,7 @@ def test_deep_review_of_another_author_needs_allow_run(remotes, tmp_path):
     assert "**Recommendation: run with care**" in text and "pixi run test (`pixi.toml:12`)" in text
     record = json.loads((run / "run.json").read_text())
     assert record["stage"] == "assessed" and record["assessment"] == "run_with_care"
-    assert any("--deep --allow-run" in m for m in messages)
+    assert any(f"--deep --allow-run {remotes['head'][:12]}" in m for m in messages)
     # Preparing the context runs nothing; neither does a casual review.
     installs = []
     env.install_environment = lambda worktree, run_dir: installs.append(worktree) or Installation(
@@ -234,7 +234,11 @@ def test_deep_review_of_another_author_needs_allow_run(remotes, tmp_path):
     assert cli.main(["review", "7", "--deep", "--context-only"], env) == cli.OK
     assert cli.main(["review", "7", "--dry-run"], env) == cli.OK
     assert installs == []
-    assert cli.main(["review", "7", "--deep", "--allow-run", "--dry-run"], env) == cli.OK
+    # Approving another commit than the one under review assesses it again.
+    assert cli.main(["review", "7", "--deep", "--allow-run", "0000000", "--dry-run"], env) == cli.RUN_NOT_ALLOWED
+    assert len(env.provider.assessments) == 2 and installs == []
+    assert any("approves another commit" in m for m in messages)
+    assert cli.main(["review", "7", "--deep", "--allow-run", remotes["head"][:7], "--dry-run"], env) == cli.OK
     # Allowed: the environment is installed before the session, which is told how to use it.
     assert len(installs) == 1 and installs[0].name == "worktree"
     run = installs[0].parent
@@ -358,3 +362,29 @@ def test_dry_run_checks_and_previews_contributions(remotes, tmp_path):
 
 def fake_prompt(env):
     return env.provider.sessions[0].prompt
+
+
+def test_ecosystem_review_checks_out_related_repositories(remotes, tmp_path):
+    import dataclasses
+
+    from conftest import make_repo
+
+    sha = make_repo(remotes["root"] / "acme" / "gadget", {"uses.c": "a();\n"})
+    messages: list[str] = []
+    env = environment(remotes, tmp_path, FakeGh(pr_json(remotes["head"])), messages)
+    env.config = dataclasses.replace(env.config, related={"acme/widget": ("acme/gadget",)})
+    env.provider = FakeProvider()
+    assert cli.main(["review", "7", "--ecosystem", "--dry-run"], env) == cli.OK
+    [run] = run_dirs(tmp_path)
+    assert (run / "related" / "acme-gadget" / "uses.c").read_text() == "a();\n"
+    assert f"acme/gadget, `main` at {sha}" in (run / "related" / "README.md").read_text()
+    record = json.loads((run / "run.json").read_text())
+    assert record["related_checkouts"] == [
+        {"repository": "acme/gadget", "branch": "main", "sha": sha, "path": "related/acme-gadget"}
+    ]
+    assert "`related/`" in env.provider.sessions[-1].prompt
+    assert any(m.startswith("Related") and "acme/gadget@" in m for m in messages)
+
+    # A casual review checks out nothing.
+    assert cli.main(["review", "7", "--casual", "--dry-run"], env) == cli.OK
+    assert "`related/`" not in env.provider.sessions[-1].prompt

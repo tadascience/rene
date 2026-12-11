@@ -28,8 +28,18 @@ def test_parse_and_markdown():
     assert "## Outside the worktree\n\n- Nothing identified." in text
     assert "`scripts/hook.sh:3`: decodes and runs a base64 string" in text
     assert "## Not checked\n\n- Windows-only scripts." in text
+    assert "does not replace reading the files below" in text
 
 
 def test_invalid():
     with pytest.raises(ValueError):
         assessment.parse({"summary": "x", "recommendation": "maybe"})
+
+
+def test_executed_files():
+    changed = ["src/a.cpp", "pixi.lock", "dev/build.sh", ".github/workflows/main.yml", "R/x.R", "src/Makevars.win",
+               "tests/testthat/helper-x.R", ".git/hooks/pre-commit", "docs/index.md"]  # fmt: skip
+    assert assessment.executed_files(changed) == [
+        "pixi.lock", "dev/build.sh", ".github/workflows/main.yml", "src/Makevars.win",
+        "tests/testthat/helper-x.R", ".git/hooks/pre-commit",
+    ]  # fmt: skip

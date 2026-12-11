@@ -25,12 +25,14 @@ def ensure_mirror(path: Path) -> Path:
     return path
 
 
-def fetch(mirror: Path, url: str, ref: str, local_ref: str) -> str:
-    """Fetch `ref` from `url` into the mirror as `local_ref`.
+def fetch(mirror: Path, url: str, ref: str, local_ref: str, depth: int | None = None) -> str:
+    """Fetch `ref` from `url` into the mirror as `local_ref` (only its last
+    `depth` commits, if given).
 
     Returns the commit SHA that `local_ref` now points to.
     """
-    git(["fetch", "--quiet", "--force", url, f"{ref}:{local_ref}"], git_dir=mirror)
+    shallow = [f"--depth={depth}"] if depth else []
+    git(["fetch", "--quiet", "--force", *shallow, url, f"{ref}:{local_ref}"], git_dir=mirror)
     return git(["rev-parse", f"{local_ref}^{{commit}}"], git_dir=mirror)
 
 

@@ -28,10 +28,17 @@ class Checkout:
 
 
 def candidates(reviewed: str, related: tuple[str, ...], issues_read: list[str]) -> list[str]:
-    """Related repositories first, then those of the issues read; never the reviewed one."""
-    slugs = list(related) + [issue.split("#")[0] for issue in issues_read]
-    unique = [s for s in dict.fromkeys(slugs) if s.lower() != reviewed.lower()]
-    return unique
+    """Related repositories first, then those of the issues read, if their
+    owner is the reviewed repository's or a related one's: the pull request's
+    author chooses which issues it references, not which code is checked out.
+    Never the reviewed repository itself."""
+    owners = {s.split("/")[0].lower() for s in (reviewed, *related)}
+    from_issues = [i.split("#")[0] for i in issues_read if i.split("/")[0].lower() in owners]
+    found: dict[str, str] = {}
+    for slug in [*related, *from_issues]:
+        if slug.lower() != reviewed.lower():
+            found.setdefault(slug.lower(), slug)
+    return list(found.values())
 
 
 def checkout(
@@ -56,7 +63,7 @@ def checkout(
         try:
             branch = default_branch(slug)
             mirror = git.ensure_mirror(layout.mirror(owner, repo))
-            sha = git.fetch(mirror, remote_url(owner, repo), f"refs/heads/{branch}", "refs/rene/default")
+            sha = git.fetch(mirror, remote_url(owner, repo), f"refs/heads/{branch}", "refs/rene/default", depth=1)
             path = Path("related") / f"{owner}-{repo}"
             git.add_worktree(mirror, run_dir / path, sha)
         except (CommandError, OSError, ValueError) as error:

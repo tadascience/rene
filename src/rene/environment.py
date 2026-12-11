@@ -14,11 +14,23 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from rene.providers import HIDDEN_VARIABLES
 from rene.shell import english_env
 
 TIMEOUT = 30 * 60
 LOG = "environment.log"
+# The installation runs code from the pull request (build backends of
+# source packages), outside any sandbox: it gets only what installing
+# needs, never credentials.
+PASSED = {
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LANGUAGE",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+    "PIXI_HOME", "PIXI_CACHE_DIR", "RATTLER_CACHE_DIR", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+}  # fmt: skip
+
+
+def install_env() -> dict[str, str]:
+    return {k: v for k, v in english_env().items() if k in PASSED or k.startswith("LC_")}
 
 
 @dataclass
@@ -56,9 +68,7 @@ def install(
         return None
     if which(command[0]) is None:
         return Installation(command[0], command, False, f"{command[0]} is not installed on this machine")
-    env = {k: v for k, v in english_env().items() if k not in HIDDEN_VARIABLES}
-    env.pop("CONDA_PREFIX", None)  # never install into the caller's environment
-    env.pop("PIXI_PROJECT_MANIFEST", None)
+    env = install_env()
     started = time.monotonic()
     with open(run_dir / LOG, "w") as log:
         try:
