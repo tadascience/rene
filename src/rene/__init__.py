@@ -3,6 +3,7 @@
 The command line interface lives in `rene.cli`. Each module does one
 thing:
 
+- `rene.log`: `rene log`, what the reviewer did, from the runs.
 - `rene.setup`: `rene setup`, the checklist to set up a reviewer.
 - `rene.config`: who the reviewer is, from `rene.toml`.
 - `rene.github`: read pull requests through the GitHub CLI (`gh`).

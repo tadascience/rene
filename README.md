@@ -264,6 +264,23 @@ open them only when the configuration allows it, and never to edit,
 close or label them. `run.json` lists every published contribution,
 with its link (`published`).
 
+### Log
+
+```sh
+rene log                       # what the reviewer did, oldest first
+rene log --since 2026-12-01 --repository jupyter-xeus/xeus-r
+rene log --json                # for other tools: a journal, a retrospective
+```
+
+GitHub shows what was published; the runs also record what it does
+not: the agents and models that ran each review, the method and who
+chose it, reviews never published (dry runs, refusals, and why), the
+issues read, and the suggested contributions to issues, posted or not.
+`rene log` lists them from the workspace, without the runs that only
+prepared the context (`--all` includes them). The JSON format carries a
+`version`: fields may be added, but a field's meaning changes only with
+a new version.
+
 ### Output
 
 In a terminal, `rene` uses colours and wraps text to its width (at
