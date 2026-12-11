@@ -138,7 +138,7 @@ type `rene` alone, link it from a directory on your `PATH`, for example
 | `--focus TEXT` | What the review should look at first |
 | `--ignore-ci` | Review even if CI is failing or pending (recorded in the run) |
 | `--persona-ref REF` | Branch of the persona repository to use, for trying a change to a method |
-| `--allow-run` | Let a deep review build and run code from an author not in `trusted_authors`. Read the changes to build scripts, tasks and tests first |
+| `--allow-run` | Let a deep review build and run code from an author not in `trusted_authors`, after reading the reviewer's assessment (see Deep reviews) |
 | `--provider NAME` | Who runs the session: `codex`, `claude` or `vibe`. Default: `rene.toml`'s |
 | `--model MODEL` | Model to use. Default: the provider's default |
 | `--context-only` | Prepare the session's workspace, without starting it |
@@ -201,8 +201,23 @@ fails if it could push anywhere.
 
 Exit status: 0 done, 1 error, 2 usage, 3 CI failing or pending, 4 the
 pull request's head moved while preparing, 5 a deep review would run
-code that needs `--allow-run`, 6 not published, 7 `rene setup`: a step
+another author's code: the reviewer assessed it, and it needs
+`--allow-run`, 6 not published, 7 `rene setup`: a step
 is not done yet.
+
+### Deep reviews
+
+A deep review builds the reviewed commit and runs its tests, in the
+run's own worktree: it runs whatever the pull request's author wrote.
+For an author not in `trusted_authors`, `rene review --deep` (or a
+review for which the reviewer chooses deep) first runs a read-only
+session in which the reviewer assesses what building and testing would
+execute, where it is defined and whether this pull request changes it,
+what reaches the network or outside the worktree, and anything
+suspicious, with a recommendation (`run`, `run with care`, `do not
+run`) and what it could not check. It prints the assessment
+(`assessment.md` in the run), and stops with exit status 5. Read it;
+to approve running the code, run again with `--allow-run`.
 
 ### Stacks
 

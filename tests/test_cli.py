@@ -135,6 +135,15 @@ VALID = {
 
 
 TRIAGE = {"mode": "casual", "focus": "", "reasons": ["A small change."]}
+ASSESSMENT = {
+    "summary": "The tests run R scripts only.",
+    "would_run": [{"what": "pixi run test", "defined_in": "pixi.toml:12", "changed_by_this_pull_request": False}],
+    "network": [],
+    "outside_worktree": ["~/.cache/rattler"],
+    "suspicious": [],
+    "recommendation": "run_with_care",
+    "not_checked": [],
+}
 
 
 class FakeProvider:
@@ -142,11 +151,15 @@ class FakeProvider:
         self.output, self.triage = output, triage
         self.sessions: list[providers.Session] = []
         self.triages: list[providers.Session] = []
+        self.assessments: list[providers.Session] = []
 
     def __call__(self, name: str):
         assert name == "codex"
 
         def run(session: providers.Session) -> providers.Result:
+            if session.name == "assessment":
+                self.assessments.append(session)
+                return providers.Result(output=ASSESSMENT, provider="Fake", model="fake-1", agent="Fakey")
             if session.name == "triage":
                 self.triages.append(session)
                 return providers.Result(output=self.triage, provider="Fake", model="fake-1", agent="Fakey")
@@ -202,7 +215,16 @@ def test_deep_review_of_another_author_needs_allow_run(remotes, tmp_path):
     env.provider = FakeProvider()
 
     assert cli.main(["review", "7", "--deep", "--dry-run"], env) == cli.RUN_NOT_ALLOWED
-    assert run_dirs(tmp_path) == []
+    # René assessed it read-only, and nothing ran.
+    [run] = run_dirs(tmp_path)
+    [assessed] = env.provider.assessments
+    assert not assessed.writable and "@contributor" in assessed.prompt and "Do not build, run" in assessed.prompt
+    assert env.provider.sessions == []
+    text = (run / "assessment.md").read_text()
+    assert "**Recommendation: run with care**" in text and "pixi run test (`pixi.toml:12`)" in text
+    record = json.loads((run / "run.json").read_text())
+    assert record["stage"] == "assessed" and record["assessment"] == "run_with_care"
+    assert any("--deep --allow-run" in m for m in messages)
     # Preparing the context runs nothing; neither does a casual review.
     assert cli.main(["review", "7", "--deep", "--context-only"], env) == cli.OK
     assert cli.main(["review", "7", "--dry-run"], env) == cli.OK
@@ -273,7 +295,7 @@ def test_rene_choosing_deep_for_another_author_needs_allow_run(remotes, tmp_path
     fake = FakeProvider(triage={"mode": "deep", "focus": "", "reasons": ["Risky."]})
     env.provider = fake
     assert cli.main(["review", "7", "--dry-run"], env) == cli.RUN_NOT_ALLOWED
-    assert fake.sessions == []
+    assert fake.sessions == [] and len(fake.assessments) == 1
 
 
 CRITICAL = """

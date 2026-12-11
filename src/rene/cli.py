@@ -42,7 +42,7 @@ from pathlib import Path
 from rene import ci, context, critical, git, github, issues, policies, prompt, providers, publish, queue, runs, setup, stack
 from rene import contributions as contributing
 from rene import log as runlog
-from rene import related
+from rene import assessment, related
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -198,10 +198,6 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
             env.err(s.failure("Not reviewed", f"{env.config.name} will not publish there: {error}. Use --dry-run to review without publishing."))
             return NOT_PUBLISHED
 
-    # Deep reviews run code: only trusted authors', unless allowed.
-    if args.mode == "deep" and not args.context_only and not may_run(pr, args, env):
-        return RUN_NOT_ALLOWED
-
     # 3. The code at that commit, in its own worktree.
     layout = env.layout
     run_dir = layout.new_run(pr.owner, pr.repo, pr.number, pr.head_sha)
@@ -337,13 +333,53 @@ def check_out_related(prepared: Prepared, env: Environment) -> list[related.Chec
 
 
 def may_run(pr: github.PullRequest, args: argparse.Namespace, env: Environment) -> bool:
-    if pr.author in env.config.trusted_authors or args.allow_run:
-        return True
-    env.err(
-        f"A deep review builds and runs the code of @{pr.author}. Read the pull request's changes "
-        "to build scripts, tasks and tests, then use --allow-run to proceed."
+    """Deep reviews run code: trusted authors' (rene.toml), or with --allow-run."""
+    return pr.author in env.config.trusted_authors or args.allow_run
+
+
+def assess(args: argparse.Namespace, env: Environment, prepared: Prepared) -> None:
+    """The reviewer's read-only assessment of what running the code would do."""
+    s, cfg = env.style, env.config
+    env.out(s.progress(f"A deep review would run the code of @{prepared.pr.author}: {cfg.name} assesses it first..."))
+    persona = [
+        prompt._persona_section(prepared.persona_root, cfg, name)
+        for name in ("README.md", "principles.md", "methods/deep.md")
+    ]
+    progress = Progress(s, env.out, env.live, name=cfg.name)
+    try:
+        result = env.provider(args.provider)(
+            providers.Session(
+                run_dir=prepared.run_dir,
+                prompt=assessment.compose(persona, prepared.persona_sha, prepared.pr, cfg),
+                schema=assessment.SCHEMA,
+                writable=False,
+                effort="medium",
+                model=args.model,
+                name="assessment",
+                progress=progress,
+                provider_home=cfg.provider_home(args.provider),
+            )
+        )
+    finally:
+        env.out(s.progress(progress.finish()))
+    found = assessment.parse(result.output)
+    (prepared.run_dir / "assessment.json").write_text(json.dumps(found, indent=2) + "\n")
+    text = assessment.markdown(found, prepared.pr, cfg.name)
+    path = assessment.write(prepared.run_dir, text)
+    prepared.record.update(
+        stage="assessed", assessment=found["recommendation"], contributors=[result.contributor()]
     )
-    return False
+    runs.write_record(prepared.run_dir, prepared.record)
+    env.out("")
+    env.out(s.markdown(text))
+    env.out(s.label("Saved", str(path), "dim"))
+    target = f"{prepared.pr.slug}#{prepared.pr.number}"
+    env.err(
+        s.wrap(
+            f"Not run: {cfg.name} runs @{prepared.pr.author}'s code only once you approve it. If you do, "
+            f"after reading the assessment: {s.command(f'rene review {target} --deep --allow-run')}"
+        )
+    )
 
 
 @dataclass
@@ -518,6 +554,8 @@ def review(args: argparse.Namespace, env: Environment) -> int:
         env.err("Run it with --provider codex or --provider claude, or ask for another method.")
         return USAGE
     if method.mode == "deep" and not args.context_only and not may_run(prepared.pr, args, env):
+        # Another author's code: assess what running it would do, and stop.
+        assess(args, env, prepared)
         return RUN_NOT_ALLOWED
     args.mode, args.focus = method.mode, method.focus
     checkouts = check_out_related(prepared, env) if method.mode == "ecosystem" else []
