@@ -1,0 +1,15 @@
+[workspace]
+name = "rene"
+description = "A command line for an independent AI reviewer of pull requests"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64", "linux-64"]
+
+[dependencies]
+python = "3.13.*"
+pytest = ">=8"
+
+[activation.env]
+PYTHONPATH = "$PIXI_PROJECT_ROOT/src"
+
+[tasks]
+test = "pytest -q tests"
