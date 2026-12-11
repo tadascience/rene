@@ -118,8 +118,8 @@ def test_public_text_has_no_privacy_problems():
 
 
 def test_signature_names_the_agents_that_ran():
-    assert review.signature("René", ("Claude",)) == "— René · Co-authored with Claude"
-    assert review.signature("René", ("Claude", "Codex")) == "— René · Co-authored with Claude and Codex"
+    assert review.signature("René", ("Claude",)) == "— René ⬢ Co-authored with Claude"
+    assert review.signature("René", ("Claude", "Codex")) == "— René ⬢ Co-authored with Claude and Codex"
     assert review.signature("René", ("Claude", "Codex", "Mistral", "Codex")).endswith("Claude, Codex and Mistral")
     assert review.signature("René", ()) == "— René"
 
@@ -127,4 +127,4 @@ def test_signature_names_the_agents_that_ran():
 def test_render_ends_with_the_signature():
     parsed = review.parse(valid())
     markdown = review.render(parsed, dataclasses.replace(HEADER, agents=("Codex",)), CONFIG)
-    assert markdown.rstrip().endswith("\n— René · Co-authored with Codex")
+    assert markdown.rstrip().endswith("\n— René ⬢ Co-authored with Codex")

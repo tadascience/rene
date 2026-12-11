@@ -174,7 +174,7 @@ def test_dry_run_shows_the_review_without_publishing(remotes, tmp_path):
     assert "## Review by René" in markdown
     assert f"[`{remotes['head'][:7]}`]" in markdown
     assert "Fake, fake-1" in markdown
-    assert markdown.rstrip().endswith("— René · Co-authored with Fakey")
+    assert markdown.rstrip().endswith("— René ⬢ Co-authored with Fakey")
     assert "### Non-blocking" in markdown and "### Blocking" not in markdown
     assert "(`src/a.c:1`)" in markdown  # relative to the repository
     assert any(m.startswith("Review by René") for m in messages)  # shown as text, not Markdown

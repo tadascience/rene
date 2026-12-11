@@ -202,7 +202,7 @@ def signature(name: str, agents: tuple[str, ...]) -> str:
     """The reviewer signs; the agents that ran the review are named. Never
     written by the model: the tool builds it from what actually ran."""
     agents = tuple(a for a in agents if a)
-    return f"— {name}" + (f" · Co-authored with {and_list(agents)}" if agents else "")
+    return f"— {name}" + (f" ⬢ Co-authored with {and_list(agents)}" if agents else "")
 
 
 def _finding_markdown(number: int, f: Finding) -> str:
