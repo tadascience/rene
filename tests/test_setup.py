@@ -87,20 +87,50 @@ def test_ready(tmp_path):
     env, out = environment(tmp_path, World(), Token())
     assert setup.run(env)
     assert "René is ready." in text(out)
-    assert text(out).count("✓") == 5
+    assert text(out).count("✓") == 6
 
 
 def test_missing_tools_come_first(tmp_path):
-    env, out = environment(tmp_path, World(), installed=("git",))
+    env, out = environment(tmp_path, World(), installed=("git", "codex"))
     assert not setup.run(env)
-    assert "✗ Tools: missing: gh, codex" in out
+    assert "✗ Tools: missing: gh" in out
     assert "https://cli.github.com" in text(out)
 
 
 def test_codex_login(tmp_path):
     env, out = environment(tmp_path, World(), Token(), logged_in=False)
     assert not setup.run(env)
-    assert "Next: Tools" in text(out) and "codex login" in text(out)
+    assert "Next: Provider codex" in text(out) and "codex login" in text(out)
+
+
+def with_provider(name):
+    return TEST_CONFIG + f'\n[provider]\nname = "{name}"\n'
+
+
+def test_claude_provider(tmp_path):
+    claude_config = with_provider("claude")
+    env, out = environment(tmp_path, World(), Token(), installed=("git", "gh"), config_text=claude_config)
+    assert not setup.run(env)
+    assert "✗ Provider claude: Claude Code is not installed" in out
+
+    env, out = environment(tmp_path, World(), Token(), installed=("git", "gh", "claude"), config_text=claude_config)
+    env.run = lambda args: '{"loggedIn": false}'
+    assert not setup.run(env)
+    assert "claude auth login" in text(out)
+
+    env, out = environment(tmp_path, World(), Token(), installed=("git", "gh", "claude"), config_text=claude_config)
+    env.run = lambda args: '{"loggedIn": true}'
+    assert setup.run(env)
+    assert "✓ Provider claude: Claude Code, logged in" in out
+
+
+def test_vibe_provider_warns_about_deep_reviews(tmp_path):
+    env, out = environment(
+        tmp_path, World(), Token(), installed=("git", "gh", "vibe"), config_text=with_provider("vibe")
+    )
+    env.environ = {"MISTRAL_API_KEY": "x"}
+    assert setup.run(env)
+    assert "deep reviews need codex or claude" in text(out)
 
 
 def test_account_to_create(tmp_path):
@@ -146,13 +176,14 @@ def test_token_steps(tmp_path):
 
 
 def test_questions_write_the_configuration(tmp_path):
-    answers = iter(["Ada", "Acme Labs", "", "", "romainfrancois, ada-lovelace"])
+    answers = iter(["Ada", "Acme Labs", "", "", "gemini", "claude", "romainfrancois, ada-lovelace"])
     env, out = environment(tmp_path, World(accounts={}), config_text=None)
     env.ask = lambda question: next(answers)
     setup.run(env)
     cfg = config.load(env.config_path)
     assert (cfg.name, cfg.organisation, cfg.account, cfg.persona) == ("Ada", "Acme Labs", "ada-bot", "acme-labs/ada")
     assert cfg.persona_dir == "ada" and cfg.trusted_authors == {"romainfrancois", "ada-lovelace"}
+    assert cfg.provider == "claude" and cfg.model is None
     assert "✗ GitHub account ada-bot: does not exist yet" in out
 
 

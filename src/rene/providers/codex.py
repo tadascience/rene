@@ -14,15 +14,12 @@ network access.
 import json
 import os
 import re
-import subprocess
-import threading
 from pathlib import Path
 
-from rene.providers import Event, ProviderError, Result, Session
+from rene.providers import Event, ProviderError, Result, Session, stream
 from rene.shell import english_env
 
 DEFAULT_MODEL = "gpt-6.2-sol"
-TIMEOUT_SECONDS = 60 * 60
 
 
 def codex_home(configured: Path | None = None) -> Path:
@@ -75,44 +72,13 @@ def run(session: Session) -> Result:
 
     env = english_env()
     env["CODEX_HOME"] = str(home)
-    # Credentials the session must not see.
-    for name in ("GH_TOKEN", "GITHUB_TOKEN", "RENE_GH_TOKEN"):
-        env.pop(name, None)
 
-    with open(work / "events.jsonl", "wb") as events, open(work / "stderr.txt", "wb") as stderr:
-        process = subprocess.Popen(
-            command(session, schema_path, last_message),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=stderr,
-            env=env,
-        )
-        timed_out = threading.Event()
+    def on_line(line: bytes) -> None:
+        # Codex writes one JSON event per line.
+        if session.progress and (event := progress_event(line)):
+            session.progress(event)
 
-        def stop():
-            timed_out.set()
-            process.kill()
-
-        watchdog = threading.Timer(TIMEOUT_SECONDS, stop)
-        watchdog.start()
-        try:
-            process.stdin.write(session.prompt.encode())
-            process.stdin.close()
-            # Codex writes one JSON event per line: log each, and report progress.
-            for line in process.stdout:
-                events.write(line)
-                events.flush()
-                if session.progress:
-                    event = progress_event(line)
-                    if event:
-                        session.progress(event)
-            returncode = process.wait()
-        finally:
-            watchdog.cancel()
-    if timed_out.is_set():
-        raise ProviderError(f"Codex did not finish within {TIMEOUT_SECONDS // 60} minutes")
-    if returncode != 0:
-        raise ProviderError(f"Codex failed (exit {returncode}); see {work / 'stderr.txt'}")
+    stream(command(session, schema_path, last_message), env, work, "Codex", on_line, session.prompt.encode())
     try:
         output = json.loads(last_message.read_text())
     except (OSError, json.JSONDecodeError) as error:

@@ -6,7 +6,7 @@
     rene auth
     rene review [TARGET] [--deep | --ecosystem] [--focus TEXT]
                 [--ignore-ci] [--allow-run] [--persona-ref REF]
-                [--provider codex] [--model MODEL]
+                [--provider codex|claude|vibe] [--model MODEL]
                 (--context-only | --dry-run)
 
 `rene setup` checks, step by step, what a reviewer needs (tools,
@@ -30,6 +30,7 @@ publication; `rene publish` then publishes a dry run.
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -120,8 +121,10 @@ def parser() -> argparse.ArgumentParser:
         help="let a deep review run code from an author who is not trusted in rene.toml",
     )
     review.add_argument("--persona-ref", help="branch of the persona repository to use (default: rene.toml's)")
-    review.add_argument("--provider", default="codex", help="who runs the session (default: codex)")
-    review.add_argument("--model", help="model to use (default: the provider's default)")
+    review.add_argument(
+        "--provider", choices=providers.NAMES, help="who runs the session (default: rene.toml's, or codex)"
+    )
+    review.add_argument("--model", help="model to use (default: rene.toml's, or the provider's)")
     stage = review.add_mutually_exclusive_group()
     stage.add_argument("--context-only", action="store_true", help="prepare the session's workspace, without starting it")
     stage.add_argument("--dry-run", action="store_true", help="run the review and show it, without publishing it")
@@ -297,7 +300,7 @@ def choose_method(args: argparse.Namespace, env: Environment, prepared: Prepared
                 model=args.model,
                 name="triage",
                 progress=progress,
-                provider_home=env.config.codex_home,
+                provider_home=env.config.provider_home(args.provider),
             )
         )
     finally:
@@ -324,7 +327,7 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
         model=args.model,
         name="review",
         progress=Progress(env.style, env.out, env.live, name=env.config.name),
-        provider_home=env.config.codex_home,
+        provider_home=env.config.provider_home(args.provider),
     )
     try:
         result = provider(session)
@@ -354,7 +357,9 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
     )
     markdown = reviews.render(review, header, env.config)
     (run_dir / "review.md").write_text(markdown)
-    private = reviews.privacy_problems(markdown, env.config.forbidden, str(env.layout.root))
+    record["private_patterns"] = [re.escape(text) for text in result.private]
+    forbidden = env.config.forbidden + tuple(record["private_patterns"])
+    private = reviews.privacy_problems(markdown, forbidden, str(env.layout.root))
 
     # 8. Has the pull request moved on during the review?
     now = github.view_pull_request(prepared.pr.url, None, env.gh)
@@ -387,6 +392,8 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
 
 
 def review(args: argparse.Namespace, env: Environment) -> int:
+    args.provider = args.provider or env.config.provider
+    args.model = args.model or env.config.model
     prepared = prepare(args, env)
     if isinstance(prepared, int):
         return prepared
@@ -398,6 +405,10 @@ def review(args: argparse.Namespace, env: Environment) -> int:
     env.out(s.wrap(f"{s.mode(method.mode)} ({source}){focus}", indent="  ", first=s("Method: ", "bold")))
     for reason in method.reasons:
         env.out(s.wrap(s(reason, "dim"), indent="    ", first=s("  - ", "dim")))
+    if method.mode == "deep" and not args.context_only and args.provider == "vibe":
+        env.err(s.failure("Not run", "Mistral Vibe has no sandbox, so it does not run deep reviews."))
+        env.err("Run it with --provider codex or --provider claude, or ask for another method.")
+        return USAGE
     if method.mode == "deep" and not args.context_only and not may_run(prepared.pr, args, env):
         return RUN_NOT_ALLOWED
     args.mode, args.focus = method.mode, method.focus

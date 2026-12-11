@@ -24,9 +24,14 @@ or else `~/.config/rene/rene.toml`.
     # Patterns (regular expressions) that must never appear in a published review.
     forbidden = ['acme/private-repo\\b']
 
+    [provider]
+    name = "codex"                      # who runs sessions: codex, claude or vibe
+    model = ""                          # "" for the provider's default
+
     [paths]
     workspace = "~/.local/share/rene"   # mirrors and runs
     codex_home = "~/.config/rene/codex" # the reviewer's own Codex home
+    vibe_home = "~/.config/rene/vibe"   # the reviewer's own Vibe home
 
 The persona directory holds `README.md`, `principles.md`,
 `methods/{casual,deep,ecosystem}.md`, `review-format.md` and, optionally,
@@ -38,6 +43,8 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from rene.providers import NAMES as PROVIDERS
 
 DEFAULT_PATH = Path.home() / ".config" / "rene" / "rene.toml"
 
@@ -60,6 +67,13 @@ class Config:
     forbidden: tuple[str, ...] = ()
     workspace: Path = field(default_factory=lambda: Path.home() / ".local" / "share" / "rene")
     codex_home: Path = field(default_factory=lambda: Path.home() / ".config" / "rene" / "codex")
+    vibe_home: Path = field(default_factory=lambda: Path.home() / ".config" / "rene" / "vibe")
+    provider: str = "codex"
+    model: str | None = None
+
+    def provider_home(self, provider: str) -> Path | None:
+        """The reviewer's own configuration directory for a provider, if it has one."""
+        return {"codex": self.codex_home, "vibe": self.vibe_home}.get(provider)
 
     @property
     def persona_owner(self) -> str:
@@ -102,6 +116,9 @@ def parse(text: str) -> Config:
             re.compile(pattern)
         except re.error as error:
             raise ConfigError(f"rene.toml: [privacy] forbidden: {pattern!r}: {error}") from error
+    provider = data.get("provider", {})
+    if provider.get("name", "codex") not in PROVIDERS:
+        raise ConfigError(f"rene.toml: [provider] name must be one of {', '.join(PROVIDERS)}")
     paths = data.get("paths", {})
     defaults = Config("", "", "", "a/b")
     return Config(
@@ -117,6 +134,9 @@ def parse(text: str) -> Config:
         forbidden=forbidden,
         workspace=_path(paths["workspace"]) if "workspace" in paths else defaults.workspace,
         codex_home=_path(paths["codex_home"]) if "codex_home" in paths else defaults.codex_home,
+        vibe_home=_path(paths["vibe_home"]) if "vibe_home" in paths else defaults.vibe_home,
+        provider=provider.get("name", "codex"),
+        model=provider.get("model") or None,
     )
 
 
