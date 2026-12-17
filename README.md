@@ -388,7 +388,11 @@ reviewer, naming the agents that ran it, for example
 itself, never the model; `run.json` keeps them as `contributors`. Each uses the subscription its
 CLI is logged in with, and none of your own instructions, memories,
 plugins or MCP servers. Sessions never see the reviewer's token, nor
-`GH_TOKEN` or `GITHUB_TOKEN`.
+`GH_TOKEN` or `GITHUB_TOKEN`. R started in a session reads neither
+`~/.Renviron` nor `~/.Rprofile`, where R users keep API keys:
+`R_ENVIRON_USER` and `R_PROFILE_USER` point to an empty file. A library
+path set only in `~/.Renviron` is then not used; export `R_LIBS_USER`
+instead.
 
 | | Codex | Claude Code | Mistral Vibe |
 | --- | --- | --- | --- |
@@ -396,15 +400,16 @@ plugins or MCP servers. Sessions never see the reviewer's token, nor
 | Login | `codex login` | `claude auth login` | `MISTRAL_API_KEY`, `~/.vibe/.env` or the keyring |
 | Isolation | own Codex home (`codex_home`), `--ignore-user-config` | `--safe-mode`, `--restricted` | own Vibe home (`vibe_home`), no project instructions |
 | Read-only reviews | read-only sandbox | Read, Grep and Glob, in the run directory | `read_file` and `grep`, in the run directory |
-| Deep reviews | sandbox writable in the run directory, no network | sandboxed commands: writable in the run directory, no network, provider and credential directories unreadable | not supported: Vibe has no sandbox |
+| Deep reviews | sandbox writable in the run directory, no network | sandboxed commands: writable in the run directory, no network, provider and credential directories, `~/.Renviron` and `~/.Rprofile` unreadable | not supported: Vibe has no sandbox |
 | Answer | `--output-schema` | `--json-schema` | schema in the prompt; JSON read from the last message |
 
 All three: the session is not saved, and has no web access.
 
 - **Codex** (`providers/codex.py`): the reviewer's Codex home
   (`codex_home`, or `RENE_CODEX_HOME`) is created on first use with a
-  link to your login. Its read-only sandbox still lets the session read
-  files elsewhere on the machine.
+  link to your login. Its sandboxes, read-only or writable, still let the
+  session read files elsewhere on the machine, `~/.Renviron` included: R
+  does not load it, but a command could print it.
 - **Claude Code** (`providers/claude.py`): `ANTHROPIC_API_KEY` is not
   passed on, so a review never switches to per-token billing unnoticed.
   Claude Code tells the model the email of the account it is logged in
