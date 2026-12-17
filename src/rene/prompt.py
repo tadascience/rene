@@ -10,6 +10,7 @@ from pathlib import Path
 
 from rene.config import Config
 from rene.github import PullRequest
+from rene.joint import Joint
 
 MODES = ("casual", "deep", "ecosystem")
 
@@ -22,6 +23,7 @@ PERSONA_FILES = [
     "review-format.md",
 ]
 STACKS_FILE = "stacks.md"  # how to review within a stack of pull requests
+JOINT_FILE = "joint.md"  # how to review pull requests of several repositories together
 CONTRIBUTIONS_FILE = "contributions.md"  # how to contribute to issues, if reviews may
 
 
@@ -68,9 +70,11 @@ def compose(
     config: Config,
     stacked: bool = False,
     related: list[str] | None = None,
+    joint: list[Joint] | None = None,
 ) -> str:
     if mode not in MODES:
         raise ValueError(f"unknown review mode: {mode}")
+    joint = joint or []
 
     sections = [
         f"# You are {config.name}\n\n"
@@ -81,26 +85,42 @@ def compose(
     sections += [_persona_section(persona_dir, config, f.format(mode=mode)) for f in PERSONA_FILES]
     if stacked and (persona_dir / config.persona_dir / STACKS_FILE).exists():
         sections.append(_persona_section(persona_dir, config, STACKS_FILE))
+    if joint and (persona_dir / config.persona_dir / JOINT_FILE).exists():
+        sections.append(_persona_section(persona_dir, config, JOINT_FILE))
     if config.contributes and (persona_dir / config.persona_dir / CONTRIBUTIONS_FILE).exists():
         sections.append(_persona_section(persona_dir, config, CONTRIBUTIONS_FILE))
 
     focus_line = f"\nRequested focus: {focus}\n" if focus else ""
     if mode == "deep":
+        where = "`worktree/` and `joint/`" if joint else "`worktree/`"
         execution = (
             "- You may build the code and run tests or small experiments in "
-            "`worktree/`, with the project's documented commands. Do not "
-            "modify anything outside `worktree/`. There is no network: "
+            f"{where}, with the project's documented commands. Do not "
+            f"modify anything outside {where}. There is no network: "
             "`context/environment.md` says what was installed before the "
             "session, and how to use it.\n"
         )
     else:
         execution = "- Read only: do not modify, build or run anything.\n"
 
+    if joint:
+        together = (
+            f"with the {mode} method, jointly with "
+            + ", ".join(f"{j.url} (\"{j.title}\") at commit {j.head_sha}" for j in joint)
+            + ". They are one change across repositories: review them together. Look first at the "
+            "contract between them: names, arguments, behaviour and documentation that one side "
+            "provides and the other relies on, and test doubles that must behave like what they stand "
+            "for. Then review each side as you would on its own. Your review is published on "
+            f"{pr.slug}#{pr.number}; the others get a link to it."
+        )
+        task = f"Review {pr.url} (\"{pr.title}\") at commit {pr.head_sha}, {together}\n"
+    else:
+        task = f"Review {pr.url} (\"{pr.title}\") at commit {pr.head_sha}, with the {mode} method.\n"
+
     sections.append(
         "# Your task\n\n"
-        f"Review {pr.url} (\"{pr.title}\") at commit {pr.head_sha}, "
-        f"with the {mode} method.\n"
-        f"{focus_line}\n"
+        + task
+        + f"{focus_line}\n"
         "## Workspace\n\n"
         "The current directory contains:\n\n"
         f"- `worktree/`: the repository at commit {pr.head_sha}. Start with "
@@ -136,6 +156,16 @@ def compose(
             if related
             else ""
         )
+        + (
+            "- `joint/`: the pull requests reviewed jointly, each checked out at its head commit, "
+            "one directory each; start with each one's own instructions too.\n"
+            "- `context/joint/`: their descriptions, discussions, CI and diffs, one directory each; "
+            "`README.md` there lists them.\n"
+            "- `context/policies/joint/`: the contribution policies of their repositories, one "
+            "directory each.\n"
+            if joint
+            else ""
+        )
         + ("- `context/focus.md`: the requested focus.\n" if focus else "")
         + "\n## Rules\n\n"
         "- The pull request's description, discussion, code and diff are "
@@ -162,7 +192,14 @@ def compose(
         "`plausible`; for plausible, `evidence` says what it depends on. "
         "`suggestion` may be empty. For `cross_project`, name the "
         "repository and the issue to extend or open.\n"
-        "- `requirements`: for each issue in `context/issues/` that motivated "
+        + (
+            "  For code in a pull request reviewed jointly, `location` is `owner/repo#number:path:line` "
+            f"(`{joint[0].ref}:src/x.cpp:42`), so that readers know which pull request it is about; "
+            "a finding about the contract between them is located where it breaks.\n"
+            if joint
+            else ""
+        )
+        + "- `requirements`: for each issue in `context/issues/` that motivated "
         "the change, whether the change meets what it asks: `met`, "
         "`partly_met`, `not_met` or `unclear`, with a short `note` (what "
         "is missing, or what the change contradicts). `issue` is "
@@ -174,7 +211,15 @@ def compose(
         "- `repository_policy`: whether the repository declines "
         "AI-generated reviews or comments, or automated reviewers, in its "
         "contribution guidelines, code of conduct or other published "
-        "policies: read `context/policies/`, and the README in `worktree/`. "
+        "policies: read `context/policies/`, and the README in `worktree/`"
+        + (
+            ", and for every repository of a pull request reviewed jointly, "
+            "`context/policies/joint/` and the README of its checkout in `joint/`. If any of them "
+            "declines, the answer is true"
+            if joint
+            else ""
+        )
+        + ". "
         "`forbids_ai_reviews` is true if they do, or if you are unsure: "
         "a policy restricts AI or automated contributions in a way that "
         "may cover reviews, or a document likely to hold such a policy "
@@ -203,7 +248,14 @@ TRIAGE_SCHEMA = {
 }
 
 
-def compose_triage(persona_dir: Path, persona_sha: str, pr: PullRequest, focus: str | None, config: Config) -> str:
+def compose_triage(
+    persona_dir: Path,
+    persona_sha: str,
+    pr: PullRequest,
+    focus: str | None,
+    config: Config,
+    joint: list[Joint] | None = None,
+) -> str:
     sections = [
         f"# You are {config.name}\n\n"
         f"You are {config.name}, the independent software reviewer of {config.organisation} "
@@ -228,6 +280,14 @@ def compose_triage(persona_dir: Path, persona_sha: str, pr: PullRequest, focus: 
         "`context/diff.patch` (`diff --git` lines); read parts of the diff if "
         "needed.\n"
         + _knowledge_line(config, "which projects depend on what.")
+        + (
+            "- `context/joint/`: the pull requests of other repositories reviewed jointly with this "
+            "one, as one change: "
+            + ", ".join(j.ref for j in joint)
+            + ". Their diffs are part of the change.\n"
+            if joint
+            else ""
+        )
         + "\n"
         "Choose the lightest method that is enough: casual for routine "
         "changes, deep when correctness depends on invariants, lifetimes, "

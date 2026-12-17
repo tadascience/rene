@@ -135,6 +135,7 @@ type `rene` alone, link it from a directory on your `PATH`, for example
 | --- | --- |
 | `TARGET` | A pull request URL, number, or `owner/repo#number`. Default: the pull request of the current branch |
 | `--casual`, `--deep`, `--ecosystem` | Review method. Default: the reviewer chooses, in a short read-only session, from the declared critical paths, the changed files and the knowledge. With `--context-only`, the likely method from `rene queue` is used |
+| `--with TARGET` | A pull request of another repository to review jointly, as one change (URL or `owner/repo#number`; repeat for several). See Joint reviews |
 | `--focus TEXT` | What the review should look at first |
 | `--ignore-ci` | Review even if CI is failing or pending (recorded in the run) |
 | `--persona-ref REF` | Branch of the persona repository to use, for trying a change to a method |
@@ -249,6 +250,43 @@ requests below, beside and into it, and the integration pull request's
 description, which usually holds the plan. The instructions then
 include the persona's `stacks.md`: how to review a step against the
 plan, not for what later steps will do.
+
+### Joint reviews
+
+Some changes span repositories: a kernel adds a capability, and the
+package that wraps its API adds the function that uses it. Reviewed one
+at a time, each review sees only its own diff, and the contract between
+them goes unchecked.
+
+```sh
+rene review jupyter-xeus/xeus-r#359 --with r-jupyter/hera#31 --dry-run
+```
+
+reviews them as one change. Each pull request named with `--with` must
+pass the same checks as the reviewed one (CI, unless `--ignore-ci`; a
+public repository, when publishing), is checked out at its head commit
+in `joint/<owner>-<repo>-<number>/`, and has its description,
+discussion, CI and diff in `context/joint/<owner>-<repo>-<number>/` and
+its repository's policies in `context/policies/joint/`. Issues it
+closes or refers to are read too. The reviewer looks first at the
+contract between them, and locates a finding in a joint pull request as
+`owner/repo#number:path:line`. The persona's `joint.md`, if any, says
+how to review them.
+
+The review is published on the reviewed pull request, with a `Jointly
+with` row in its header. Each joint pull request then gets a short
+review comment that links to it and says how many findings are about
+it. If one has moved since the review, or cannot be posted, `rene
+publish RUN` tries it again later, without posting the review twice.
+The reviewer's policy check covers every repository: if any declines AI
+reviews, nothing is posted.
+
+A deep joint review runs the code of every pull request, so all their
+authors must be trusted (`trusted_authors`): `--allow-run` approves
+only the reviewed one.
+
+When a pull request refers to an open pull request of another
+repository, `rene review` suggests reviewing them jointly.
 
 ### Issues
 
@@ -393,6 +431,8 @@ Runs live in the workspace (`workspace`, or `RENE_WORKSPACE`), in
   behind it (`context/issues/`), and the
   reviewer's files from the persona repository at a recorded commit
   (`context/persona/`).
+- `joint/`: for a joint review, the other pull requests' code at
+  their head commits, one worktree each.
 - `prompt.md`: the reviewer's instructions for the session.
 - `run.json`: what was reviewed, with which method, and the revisions
   used.

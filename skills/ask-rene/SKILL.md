@@ -22,6 +22,10 @@ README documents every option.
 - Wait for CI. `rene` refuses a commit whose CI is failing or pending
   (exit status 3). `--ignore-ci` only if the person asks for it.
 - Stacked pull requests need nothing special: `rene` finds the stack.
+- A change across repositories (say a kernel and the package that wraps
+  its API): review the pull requests jointly, with `--with
+  owner/repo#number` for each other one. Each must pass CI. The review
+  is published on the first, and the others get a link to it.
 
 ## 2. Run the review
 
