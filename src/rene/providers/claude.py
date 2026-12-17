@@ -23,6 +23,8 @@ WRITE_TOOLS = ["Bash", "Edit", "Write"]
 # What sandboxed commands may not read, besides the credentials Claude Code
 # already protects.
 PRIVATE_DIRECTORIES = ["~/.claude", "~/.codex", "~/.vibe", "~/.config", "~/.ssh", "~/.gnupg", "~/.aws"]
+# R's user startup files, where R users keep API keys.
+PRIVATE_FILES = ["~/.Renviron", "~/.Rprofile"]
 
 
 def settings(writable: bool) -> dict:
@@ -33,7 +35,7 @@ def settings(writable: bool) -> dict:
             "autoAllowBashIfSandboxed": True,
             "allowUnsandboxedCommands": False,
             "network": {"allowedDomains": []},
-            "filesystem": {"denyRead": PRIVATE_DIRECTORIES},
+            "filesystem": {"denyRead": PRIVATE_DIRECTORIES + PRIVATE_FILES},
         }
     return result
 

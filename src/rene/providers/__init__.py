@@ -25,6 +25,11 @@ AGENTS = {"codex": "Codex", "claude": "Claude", "vibe": "Mistral"}
 TIMEOUT_SECONDS = 60 * 60
 # Credentials a session must never see.
 HIDDEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN", "RENE_GH_TOKEN")
+# R reads the user's startup files when it starts, unless told otherwise.
+# R users keep API keys in ~/.Renviron: a session that runs `Rscript -e ...`
+# would load them all. These variables point R at an empty file instead.
+R_STARTUP_VARIABLES = ("R_ENVIRON_USER", "R_PROFILE_USER")
+R_STARTUP_FILE = "empty-r-startup"
 
 
 @dataclass
@@ -90,6 +95,16 @@ def get(name: str) -> Provider:
     raise ProviderError(f"unknown provider: {name} (one of {', '.join(NAMES)})")
 
 
+def hide_r_startup_files(env: dict[str, str], work: Path) -> None:
+    """Point R's user startup files (`~/.Renviron`, `~/.Rprofile`) at an
+    empty file in the session's directory, so that R started by a session
+    reads neither. Library paths already in the environment stay."""
+    empty = work / R_STARTUP_FILE
+    empty.write_text("")
+    for name in R_STARTUP_VARIABLES:
+        env[name] = str(empty)
+
+
 def stream(
     args: list[str],
     env: dict[str, str],
@@ -104,6 +119,7 @@ def stream(
     to `work/stderr.txt`. Raises ProviderError if it fails or takes too long."""
     for name in HIDDEN_VARIABLES:
         env.pop(name, None)
+    hide_r_startup_files(env, work)
     with open(work / "events.jsonl", "wb") as events, open(work / "stderr.txt", "wb") as stderr:
         try:
             process = subprocess.Popen(

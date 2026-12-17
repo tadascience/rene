@@ -40,6 +40,8 @@ def test_deep_sessions_run_commands_in_the_sandbox():
     assert sandbox["enabled"] and not sandbox["allowUnsandboxedCommands"]
     assert sandbox["network"]["allowedDomains"] == []
     assert "~/.claude" in sandbox["filesystem"]["denyRead"]
+    assert "~/.Renviron" in sandbox["filesystem"]["denyRead"]
+    assert "~/.Rprofile" in sandbox["filesystem"]["denyRead"]
     assert value(args, "--model") == "opus"
 
 
@@ -112,6 +114,9 @@ def test_run(tmp_path, monkeypatch):
     assert Path((tmp_path / "pwd").read_text().strip()).resolve() == run_dir.resolve()
     env = (tmp_path / "env").read_text()
     assert "ANTHROPIC_API_KEY" not in env and "GH_TOKEN" not in env and "LANGUAGE=en" in env
+    empty = run_dir / "provider" / "review" / "empty-r-startup"
+    assert f"R_ENVIRON_USER={empty}" in env and f"R_PROFILE_USER={empty}" in env
+    assert empty.read_text() == ""
 
 
 def test_run_errors(tmp_path, monkeypatch):

@@ -67,6 +67,7 @@ def test_run_streams_progress(tmp_path, monkeypatch):
     fake.write_text(
         "#!/bin/sh\n"
         "cat > /dev/null\n"
+        'env > "$RENE_TEST_ENV"\n'
         'while [ "$1" != "--output-last-message" ]; do shift; done\n'
         "echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Hello\"}}'\n"
         "echo '{\"type\":\"item.started\",\"item\":{\"type\":\"command_execution\",\"command\":\"ls\"}}'\n"
@@ -75,9 +76,13 @@ def test_run_streams_progress(tmp_path, monkeypatch):
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("RENE_CODEX_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("RENE_TEST_ENV", str(tmp_path / "env"))
     monkeypatch.setattr(codex, "ensure_home", lambda home: home)
     seen = []
     result = codex.run(session(run_dir=tmp_path / "run", progress=seen.append))
     assert result.output == {"ok": True} and result.agent == "Codex"
     assert seen == [Event("message", "Hello"), Event("command", "ls")]
     assert (tmp_path / "run" / "provider" / "review" / "events.jsonl").read_text().count("\n") == 2
+    env = (tmp_path / "env").read_text()
+    empty = tmp_path / "run" / "provider" / "review" / "empty-r-startup"
+    assert f"R_ENVIRON_USER={empty}" in env and f"R_PROFILE_USER={empty}" in env
