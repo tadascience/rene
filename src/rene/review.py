@@ -186,17 +186,19 @@ def parse(data: object) -> Review:
     )
 
 
-def relativize(review: Review, run_dir: str) -> Review:
+def relativize(review: Review, run_dir: str, joint: list[tuple[str, str]] = ()) -> Review:
     """Make paths relative to the repository, as readers of the PR see them.
 
     The session sees the code under `<run dir>/worktree/`. Those
-    prefixes mean nothing on GitHub, and would reveal local paths.
+    prefixes mean nothing on GitHub, and would reveal local paths. The
+    code of pull requests reviewed jointly (`joint`: each checkout's
+    prefix, and what replaces it) is named `owner/repo#number:` instead.
     """
-    prefixes = [f"{run_dir}/worktree/", f"{run_dir}/", "worktree/"]
+    replacements = list(joint) + [(f"{run_dir}/worktree/", ""), (f"{run_dir}/", ""), ("worktree/", "")]
 
     def clean(text: str) -> str:
-        for prefix in prefixes:
-            text = text.replace(prefix, "")
+        for prefix, replacement in replacements:
+            text = text.replace(prefix, replacement)
         return text
 
     return Review(
@@ -251,6 +253,7 @@ class Header:
     ci: str
     ci_ignored: bool
     stack: str | None = None  # where the pull request stands in a stack
+    joint: tuple[str, ...] = ()  # the pull requests reviewed jointly, as Markdown
     agents: tuple[str, ...] = ()  # the agents that ran the review, from the run itself
 
 
@@ -297,7 +300,8 @@ def render(review: Review, header: Header, config: Config) -> str:
         f"| Provider | {provider} |\n"
         f"| Methodology | [{config.persona}@`{header.persona_sha[:7]}`]({persona}) |\n"
         f"| CI | {ci} |\n"
-        + (f"| Stack | {header.stack} |\n" if header.stack else ""),
+        + (f"| Stack | {header.stack} |\n" if header.stack else "")
+        + (f"| Jointly with | {', '.join(header.joint)} |\n" if header.joint else ""),
         f"### Summary\n\n{review.summary}\n",
     ]
     if review.requirements:

@@ -5,7 +5,7 @@
     rene log [--since YYYY-MM-DD] [--repository OWNER/REPO] [--all] [--json]
     rene publish RUN
     rene auth
-    rene review [TARGET] [--deep | --ecosystem] [--focus TEXT]
+    rene review [TARGET] [--with TARGET]... [--deep | --ecosystem] [--focus TEXT]
                 [--ignore-ci] [--allow-run COMMIT] [--persona-ref REF]
                 [--provider codex|claude|vibe] [--model MODEL]
                 (--context-only | --dry-run)
@@ -19,7 +19,8 @@ should review them, with a suggested method and command for each.
 
 TARGET is a pull request URL, a number, or `owner/repo#number`. Without
 it, the reviewer reviews the pull request of the branch checked out in the
-current directory.
+current directory. `--with` names pull requests of other repositories to
+review jointly with it, as one change (see `rene/joint.py`).
 
 `rene review` prepares, reviews and publishes under the reviewer's
 account: running it is the approval to publish. Who the reviewer is
@@ -42,7 +43,7 @@ from pathlib import Path
 from rene import ci, context, critical, git, github, issues, policies, prompt, providers, publish, queue, runs, setup, stack
 from rene import contributions as contributing
 from rene import log as runlog
-from rene import assessment, environment, related
+from rene import assessment, environment, joint, related
 from rene import review as reviews
 from rene.config import Config, ConfigError
 from rene.config import load as load_config
@@ -113,7 +114,7 @@ def parser() -> argparse.ArgumentParser:
     pub.add_argument(
         "--policy-confirmed",
         action="store_true",
-        help="you read the repository's policies: they do not decline AI reviews",
+        help="you read the policies of the repository, and of those reviewed jointly: they do not decline AI reviews",
     )
     pub.add_argument(
         "--contribute",
@@ -134,6 +135,15 @@ def parser() -> argparse.ArgumentParser:
 
     review = commands.add_parser("review", help="review a pull request")
     review.add_argument("target", nargs="?", help="pull request URL, number, or owner/repo#number")
+    review.add_argument(
+        "--with",
+        dest="joint",
+        metavar="TARGET",
+        action="append",
+        default=[],
+        help="a pull request to review jointly with TARGET, as one change (URL or owner/repo#number); "
+        "the review is published on TARGET, and this one gets a link to it. Repeat for several",
+    )
     mode = review.add_mutually_exclusive_group()
     for method in critical.METHODS:
         mode.add_argument(f"--{method}", dest="mode", action="store_const", const=method, help=f"{method} review")
@@ -166,6 +176,7 @@ class Prepared:
     persona_root: Path
     matches: list[critical.Match]
     record: dict
+    jointly: list[joint.Joint] = field(default_factory=list)
 
 
 def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
@@ -193,13 +204,39 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
             return CI_BLOCKED
         env.err("Reviewing anyway (--ignore-ci).")
 
-    # Publishing: check the repository before spending a review on it.
+    # The pull requests reviewed jointly, and their CI: the same rules.
+    others: list[tuple[github.PullRequest, ci.CiStatus]] = []
+    for target in args.joint:
+        if not re.match(r"^(https://|[^/\s]+/[^#\s]+#\d+$)", target):
+            env.err(s.failure("Not reviewed", f"--with {target}: name it by URL or owner/repo#number"))
+            return USAGE
+        other = github.view_pull_request(target, None, env.gh)
+        if joint.same(other, pr) or any(joint.same(other, o) for o, _ in others):
+            env.err(s.failure("Not reviewed", f"--with {target}: {other.slug}#{other.number} is already reviewed"))
+            return USAGE
+        other_status = ci.summarize(other.checks)
+        env.out(
+            s.label("Jointly with", f"{other.slug}#{other.number} at {other.head_sha[:7]} (by @{other.author})")
+            + f", CI: {s.ci(other_status.overall)}"
+        )
+        if other.state != "OPEN" or other.is_draft:
+            env.err(f"Note: {other.slug}#{other.number} is {'a draft' if other.is_draft else other.state.lower()}.")
+        if not ci.allows_review(other_status):
+            for check in other_status.blocking():
+                env.err(f"  {s.ci(check.state)}: {check.name} {s(f'({check.detail})', 'dim')}")
+            if not args.ignore_ci:
+                env.err(s.failure("Not reviewed", f"the CI of {other.slug}#{other.number} is failing or pending. Use --ignore-ci to review anyway."))
+                return CI_BLOCKED
+        others.append((other, other_status))
+
+    # Publishing: check the repositories before spending a review on them.
     if not (args.context_only or args.dry_run):
-        try:
-            publish.check_repository(pr.slug, env.gh)
-        except publish.Refused as error:
-            env.err(s.failure("Not reviewed", f"{env.config.name} will not publish there: {error}. Use --dry-run to review without publishing."))
-            return NOT_PUBLISHED
+        for slug in [pr.slug] + [o.slug for o, _ in others]:
+            try:
+                publish.check_repository(slug, env.gh)
+            except publish.Refused as error:
+                env.err(s.failure("Not reviewed", f"{env.config.name} will not publish there: {error}. Use --dry-run to review without publishing."))
+                return NOT_PUBLISHED
 
     # 3. The code at that commit, in its own worktree.
     layout = env.layout
@@ -215,6 +252,22 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
         env.err(f"The pull request's head moved to {fetched[:7]} while preparing. Run again.")
         return HEAD_MOVED
     git.add_worktree(mirror, run_dir / "worktree", pr.head_sha)
+    jointly: list[joint.Joint] = []
+    for other, other_status in others:
+        try:
+            jointly.append(
+                joint.check_out(
+                    run_dir,
+                    other,
+                    other_status,
+                    git.ensure_mirror(layout.mirror(other.owner, other.repo)),
+                    env.remote_url(other.owner, other.repo),
+                    env.gh,
+                )
+            )
+        except joint.HeadMoved as error:
+            env.err(f"{error}. Run again.")
+            return HEAD_MOVED
 
     # 4. The reviewer's persona, methods and knowledge, at a recorded commit.
     cfg = env.config
@@ -250,6 +303,13 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
     )
     gathered = policies.gather(pr.slug, pr.base_ref, env.gh, env.http)
     policies.write(run_dir / "context" / "policies", gathered)
+    if jointly:
+        (run_dir / "context" / "joint" / "README.md").write_text(joint.readme(pr, jointly))
+        for other, _ in others:
+            policies.write(
+                run_dir / "context" / "policies" / "joint" / other.slug.replace("/", "-"),
+                policies.gather(other.slug, other.base_ref, env.gh, env.http),
+            )
     behind, files = issues.gather(
         pr,
         pr.closing,
@@ -257,6 +317,7 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
         cfg.related_to(pr.slug),
         cfg.account,
         env.gh,
+        joint=[other for other, _ in others],
     )
     issues.write(run_dir / "context" / "issues", files)
     # Where the review may contribute, and those repositories' policies.
@@ -281,6 +342,7 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
         "ci": status.overall,
         "ci_ignored": args.ignore_ci and not ci.allows_review(status),
         "stack": found.summary() or None,
+        "joint": [j.to_json() for j in jointly],
         "issues": [str(issue.ref) for issue in behind.issues],
         "contribution_repositories": targets,
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -294,7 +356,30 @@ def prepare(args: argparse.Namespace, env: Environment) -> Prepared | int:
     if found:
         env.out(s.label("Stack", found.summary().replace("`", "")))
     env.out(s.label("Prepared", str(run_dir), "dim"))
-    return Prepared(pr, status, run_dir, persona_sha, persona_root, matches, record)
+    _suggest_joint(pr, behind, args, env)
+    return Prepared(pr, status, run_dir, persona_sha, persona_root, matches, record, jointly)
+
+
+def _suggest_joint(pr: github.PullRequest, behind: issues.Gathered, args: argparse.Namespace, env: Environment) -> None:
+    """Open pull requests of other repositories the pull request refers to, or
+    that refer to it, may be the other side of one change: say how to review
+    them jointly. A suggestion only: the person decides."""
+    if args.joint:
+        return
+    candidates = [
+        i.ref
+        for i in behind.issues
+        if i.is_pull_request and i.state == "open" and i.ref.slug.lower() != pr.slug.lower()
+    ]
+    if candidates:
+        target = f"{pr.slug}#{pr.number}"
+        refs = " ".join(f"--with {ref}" for ref in candidates)
+        env.err(
+            env.style.wrap(
+                f"Note: this pull request refers to {', '.join(map(str, candidates))}, open in another repository. "
+                f"If they are one change, review them jointly: {env.style.command(f'rene review {target} {refs}')}"
+            )
+        )
 
 
 MAX_OTHER_REPOSITORIES = 6
@@ -315,6 +400,8 @@ def check_out_related(prepared: Prepared, env: Environment) -> list[related.Chec
     """For an ecosystem review: the related repositories, checked out."""
     pr, cfg = prepared.pr, env.config
     slugs = related.candidates(pr.slug, cfg.related_to(pr.slug), prepared.record.get("issues", []))
+    jointly = {j.repository.lower() for j in prepared.jointly}
+    slugs = [slug for slug in slugs if slug.lower() not in jointly]
     if not slugs:
         return []
     visibility = issues.Visibility(env.gh)
@@ -447,7 +534,7 @@ def choose_method(args: argparse.Namespace, env: Environment, prepared: Prepared
             providers.Session(
                 run_dir=prepared.run_dir,
                 prompt=prompt.compose_triage(
-                    prepared.persona_root, prepared.persona_sha, prepared.pr, args.focus, env.config
+                    prepared.persona_root, prepared.persona_sha, prepared.pr, args.focus, env.config, prepared.jointly
                 ),
                 schema=prompt.TRIAGE_SCHEMA,
                 writable=False,
@@ -496,7 +583,10 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
     except reviews.InvalidReview as error:
         env.err(f"The session's output is not a valid review: {error}. See {run_dir / 'review.json'}")
         return ERROR
-    review = reviews.relativize(review, str(run_dir))
+    review = reviews.relativize(review, str(run_dir), joint.prefixes(prepared.jointly, str(run_dir)))
+    record["joint_findings"] = {
+        j.ref: sum(1 for f in review.findings if joint.concerns(f.location, j)) for j in prepared.jointly
+    }
     header = reviews.Header(
         repository=prepared.pr.slug,
         head_sha=prepared.pr.head_sha,
@@ -510,6 +600,10 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
         ci=prepared.status.overall,
         ci_ignored=record["ci_ignored"],
         stack=record.get("stack"),
+        joint=tuple(
+            f"[{j.ref}]({j.url}) at [`{j.head_sha[:7]}`](https://github.com/{j.repository}/commit/{j.head_sha})"
+            for j in prepared.jointly
+        ),
     )
     markdown = reviews.render(review, header, env.config)
     (run_dir / "review.md").write_text(markdown)
@@ -537,6 +631,11 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
     # 8. Has the pull request moved on during the review?
     now = github.view_pull_request(prepared.pr.url, None, env.gh)
     moved = now.head_sha != prepared.pr.head_sha
+    joint_moved = []
+    for j in prepared.jointly:
+        sha = github.view_pull_request(j.url, None, env.gh).head_sha
+        if sha != j.head_sha:
+            joint_moved.append(f"{j.ref} has moved to {sha[:7]}")
 
     record.update(
         stage="reviewed",
@@ -559,6 +658,8 @@ def run_session(args: argparse.Namespace, env: Environment, prepared: Prepared) 
         env.err(s.warning(f"the review contains {', '.join(private)}. It must not be published as is."))
     if moved:
         env.err(s.warning(f"the pull request has moved to {now.head_sha[:7]} since the review started."))
+    for note in joint_moved:
+        env.err(s.warning(f"{note} since the review started: its notice will not be posted."))
     if review.forbids_ai_reviews and args.dry_run:  # when publishing, the refusal says it
         env.err(s.warning(f"{prepared.pr.slug} declines AI reviews, or {env.config.name} is unsure: {review.policy_evidence}"))
     for number, c in enumerate(proposed, start=1):
@@ -591,6 +692,17 @@ def review(args: argparse.Namespace, env: Environment) -> int:
         env.err(s.failure("Not run", "Mistral Vibe has no sandbox, so it does not run deep reviews."))
         env.err("Run it with --provider codex or --provider claude, or ask for another method.")
         return USAGE
+    untrusted = [j for j in prepared.jointly if j.author not in env.config.trusted_authors]
+    if method.mode == "deep" and not args.context_only and untrusted:
+        env.err(
+            s.failure(
+                "Not run",
+                "a deep joint review runs the code of every pull request, and only trusted authors' "
+                f"(rene.toml): {', '.join(f'{j.ref} is by @{j.author}' for j in untrusted)}.",
+            )
+        )
+        env.err("Review them jointly with another method, or each on its own with --deep.")
+        return USAGE
     if method.mode == "deep" and not args.context_only and not may_run(prepared.pr, args, env):
         # Another author's code: assess what running it would do, and stop.
         assess(args, env, prepared)
@@ -609,6 +721,7 @@ def review(args: argparse.Namespace, env: Environment) -> int:
             env.config,
             stacked=bool(prepared.record.get("stack")),
             related=[c.path for c in checkouts],
+            joint=prepared.jointly,
         )
     )
     if method.focus and not (prepared.run_dir / "context" / "focus.md").exists():
@@ -632,16 +745,26 @@ def publish_run(
     s = env.style
     record = json.loads((run_dir / "run.json").read_text())
     offers = publish.offered(run_dir)
+    pending = publish.joint_pending(record)
     try:
-        if record.get("published_url") and offers:
+        if record.get("published_url") and (offers or pending):
             env.out(s.label("Review", f"already published: {record['published_url']}", "dim"))
         else:
             url = publish.publish(
                 run_dir, env.gh, env.reviewer_gh, env.config, policy_confirmed, workspace=str(env.layout.root)
             )
             env.out(s.success("Published", url))
+        failed = False
+        for j, why in publish.publish_joint(run_dir, env.gh, env.reviewer_gh, env.config, workspace=str(env.layout.root)):
+            if why:
+                failed = True
+                env.err(s.failure("Not posted", f"the notice on {j.ref}: {why}"))
+            else:
+                env.out(s.success("Posted", f"the notice on {j.ref}: {j.published_url}"))
+        if failed:
+            env.err(f"To try again: {s.command(f'rene publish {run_dir.name}')}")
         if not offers:
-            return OK
+            return NOT_PUBLISHED if failed else OK
         chosen = choose(offers, contribute, run_dir, record, env)
         if chosen is None:
             return USAGE

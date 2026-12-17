@@ -101,30 +101,50 @@ def references(text: str, owner: str, repo: str) -> list[Ref]:
     return list(dict.fromkeys(ref for _, ref in sorted(found, key=lambda x: x[0])))
 
 
-def collect(pr: github.PullRequest, closing: list[dict], stack_bodies: list[tuple[int, str]]) -> dict[Ref, list[str]]:
-    """Every reference, with why it is there, most direct first."""
+def collect(
+    pr: github.PullRequest,
+    closing: list[dict],
+    stack_bodies: list[tuple[int, str]],
+    joint: list[github.PullRequest] = (),
+) -> dict[Ref, list[str]]:
+    """Every reference, with why it is there, most direct first. The pull
+    requests reviewed jointly are not listed: the session has them in full,
+    and their own references are."""
     found: dict[Ref, list[str]] = {}
+    reviewed = {(p.slug.lower(), p.number) for p in [pr, *joint]}
 
     def add(ref: Ref, why: str) -> None:
-        if (ref.slug.lower(), ref.number) == (pr.slug.lower(), pr.number):
+        if (ref.slug.lower(), ref.number) in reviewed:
             return
         found.setdefault(ref, [])
         if why not in found[ref]:
             found[ref].append(why)
 
-    for raw in closing:
-        repository = raw.get("repository") or {}
-        owner = (repository.get("owner") or {}).get("login")
-        if owner and repository.get("name") and raw.get("number"):
-            add(Ref(owner, repository["name"], int(raw["number"])), "closed by this pull request")
+    def add_closing(raws: list[dict], why: str) -> None:
+        for raw in raws:
+            repository = raw.get("repository") or {}
+            owner = (repository.get("owner") or {}).get("login")
+            if owner and repository.get("name") and raw.get("number"):
+                add(Ref(owner, repository["name"], int(raw["number"])), why)
+
+    add_closing(closing, "closed by this pull request")
+    for other in joint:
+        add_closing(other.closing, f"closed by {other.slug}#{other.number}, reviewed jointly")
     for ref in references(pr.body, pr.owner, pr.repo):
         add(ref, "referred to by the description")
+    for other in joint:
+        for ref in references(other.body, other.owner, other.repo):
+            add(ref, f"referred to by {other.slug}#{other.number}, reviewed jointly")
     for number, body in stack_bodies:
         for ref in references(body, pr.owner, pr.repo):
             add(ref, f"referred to by #{number}, below in the stack")
     for comment in pr.comments + pr.reviews:
         for ref in references(comment.get("body", ""), pr.owner, pr.repo):
             add(ref, "referred to in the discussion")
+    for other in joint:
+        for comment in other.comments + other.reviews:
+            for ref in references(comment.get("body", ""), other.owner, other.repo):
+                add(ref, f"referred to in the discussion of {other.slug}#{other.number}")
     return found
 
 
@@ -222,12 +242,13 @@ def gather(
     related: tuple[str, ...],
     account: str,
     gh: github.GhRunner,
+    joint: list[github.PullRequest] = (),
 ) -> tuple[Gathered, dict[str, str]]:
     """What to write, by file name in `context/issues/`, and a summary of it."""
     visibility = Visibility(gh)
     gathered = Gathered()
     files: dict[str, str] = {}
-    for ref, why in collect(pr, closing, stack_bodies).items():
+    for ref, why in collect(pr, closing, stack_bodies, joint).items():
         public = visibility.public(ref.slug)
         if public is False:
             gathered.private += 1

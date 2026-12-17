@@ -114,7 +114,10 @@ class FakeGh:
         repository: dict | None = None,  # `gh api repos/OWNER/REPO`
         contents: dict[str, object] | None = None,  # "owner/repo:path" -> text, or a directory listing
         pull_requests: list[dict] | None = None,  # answers to `gh pr list --head/--base BRANCH`
+        others: dict[str, str | list[str]] | None = None,  # `gh pr view URL` of other pull requests, by URL
     ):
+        # Successive answers for each, the last one repeated.
+        self.others = {url: v if isinstance(v, list) else [v] for url, v in (others or {}).items()}
         self.pull_requests = pull_requests or []
         self.critical = critical
         self.contents = contents or {}
@@ -126,6 +129,9 @@ class FakeGh:
 
     def __call__(self, args: list[str], cwd: Path | None) -> str:
         self.calls.append((args, cwd))
+        if args[:2] == ["pr", "view"] and len(args) > 2 and args[2] in self.others:
+            answers = self.others[args[2]]
+            return answers.pop(0) if len(answers) > 1 else answers[0]
         if args[:2] == ["pr", "view"]:
             return self.views.pop(0) if len(self.views) > 1 else self.views[0]
         if args[:2] == ["pr", "list"]:

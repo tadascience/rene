@@ -24,6 +24,11 @@ declines AI reviews. Publication is refused unless:
 - the pull request's head is still the reviewed commit;
 - the token belongs to the reviewer's account.
 
+A joint review (`rene review A --with B`) is published on A. Once it
+is, each joint pull request gets a short review comment linking to it
+(see `rene.joint`), under the same conditions: public repository, no
+privacy problem, head still the reviewed commit.
+
 A review may also suggest comments on issues and new issues (see
 `rene.contributions`). They are posted only once someone chooses them,
 each checked again, and never twice.
@@ -38,7 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rene import contributions as contributing
-from rene import github, review, shell
+from rene import github, joint, review, shell
 from rene.config import Config
 
 class Refused(RuntimeError):
@@ -189,6 +194,71 @@ def publish(
         record["policy_confirmed_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     (run_dir / "run.json").write_text(json.dumps(record, indent=2) + "\n")
     return url
+
+
+def joint_pending(record: dict) -> list[joint.Joint]:
+    """The joint pull requests of a run not yet given their notice."""
+    return [j for j in map(joint.Joint.from_json, record.get("joint", [])) if not j.published_url]
+
+
+def publish_joint(
+    run_dir: Path,
+    gh: github.GhRunner,
+    reviewer_gh: Callable[[], github.GhRunner],
+    config: Config,
+    workspace: str | None = None,
+) -> list[tuple[joint.Joint, str | None]]:
+    """Post, on each joint pull request of a published review, a short
+    review comment that links to it. Returns each with the reason it was
+    not posted, or None. Those not posted are tried again next time."""
+    record = json.loads((run_dir / "run.json").read_text())
+    review_url = record.get("published_url")
+    pending = joint_pending(record)
+    if not review_url or not pending:
+        return []
+    reviewed_ref = f"{record['repository']}#{record['number']}"
+    agents = tuple(c.get("agent", "") for c in record.get("contributors", []))
+    forbidden = config.forbidden + tuple(record.get("private_patterns", []))
+    as_reviewer = None
+    results = []
+    for j in pending:
+        try:
+            check_repository(j.repository, gh)
+            now = github.view_pull_request(j.url, None, gh)
+            if now.head_sha != j.head_sha:
+                raise Refused(f"it moved to {now.head_sha[:7]} since {config.name} reviewed {j.head_sha[:7]}")
+            if now.state != "OPEN":
+                raise Refused(f"it is {now.state.lower()}")
+            findings = record.get("joint_findings", {}).get(j.ref, 0)
+            body = joint.notice(j, reviewed_ref, review_url, findings, agents, config, record["persona_sha"])
+            problems = review.privacy_problems(body, forbidden, workspace)
+            if problems:
+                raise Refused(f"it contains {', '.join(problems)}")
+            if as_reviewer is None:
+                as_reviewer = reviewer_gh()
+                if login(as_reviewer) != config.account:
+                    raise Refused(f"the token does not belong to {config.account}")
+            request = run_dir / f"publication-{j.name}.json"
+            request.write_text(json.dumps({"commit_id": j.head_sha, "event": "COMMENT", "body": body}, indent=2) + "\n")
+            response = as_reviewer(
+                ["api", "--method", "POST", f"repos/{j.repository}/pulls/{j.number}/reviews", "--input", str(request)],
+                None,
+            )
+            j.published_url = json.loads(response).get("html_url", "")
+            results.append((j, None))
+        except (Refused, shell.CommandError, json.JSONDecodeError) as error:
+            results.append((j, str(error)))
+
+    # Save what was posted, so that nothing is posted twice.
+    posted = {j.ref: j.published_url for j, _ in results if j.published_url}
+    every = [joint.Joint.from_json(data) for data in record.get("joint", [])]
+    for j in every:
+        j.published_url = j.published_url or posted.get(j.ref)
+    record["joint"] = [j.to_json() for j in every]
+    record.setdefault("published", [])
+    record["published"] += [{"kind": "joint_review", "target": j.url, "url": j.published_url} for j, why in results if not why]
+    (run_dir / "run.json").write_text(json.dumps(record, indent=2) + "\n")
+    return results
 
 
 def offered(run_dir: Path) -> dict[int, contributing.Contribution]:
